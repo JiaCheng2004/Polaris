@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -353,13 +354,12 @@ func TestChatFallbackStopsAtFirstSuccess(t *testing.T) {
 	}
 }
 
-// TestSimulationDeadPrimaryBoundedLatency drives real traffic through the engine
-// with the transport observer feeding the reliability manager: a slow-dead
-// primary trips the breaker, after which requests skip it and latency is bounded
-// (the P3 dead-primary-penalty proof).
-func TestSimulationDeadPrimaryBoundedLatency(t *testing.T) {
+// A model that fails costs the first requests an attempt. Their failures open its circuit
+// breaker, and from then on requests go directly to the fallback.
+func TestFailingPrimaryIsSkipped(t *testing.T) {
+	var primaryCalls atomic.Int64
 	openai := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		time.Sleep(100 * time.Millisecond) // slow-dead: hangs then fails
+		primaryCalls.Add(1)
 		w.WriteHeader(http.StatusInternalServerError)
 		_, _ = w.Write([]byte(`{"error":{"message":"boom","type":"server_error"}}`))
 	}))
@@ -387,38 +387,29 @@ func TestSimulationDeadPrimaryBoundedLatency(t *testing.T) {
 
 	engine := newGateway(t, Dependencies{Config: cfg, Reliability: mgr})
 
-	do := func() time.Duration {
+	send := func() {
 		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"openai/gpt-6.2-sol","messages":[{"role":"user","content":"Hi"}]}`))
 		req.Header.Set("Authorization", "Bearer secret")
 		req.Header.Set("Content-Type", "application/json")
 		res := httptest.NewRecorder()
-		start := time.Now()
 		engine.ServeHTTP(res, req)
 		if res.Code != http.StatusOK {
 			t.Fatalf("status = %d body=%s", res.Code, res.Body.String())
 		}
-		return time.Since(start)
 	}
 
-	const n = 40
-	var lat []time.Duration
-	for range n {
-		lat = append(lat, do())
-	}
-
-	// Once the breaker opens, the slow-dead primary is skipped: the tail of the
-	// run must be fast (no 100ms primary hang).
-	var maxTail time.Duration
-	for _, d := range lat[n-15:] {
-		if d > maxTail {
-			maxTail = d
-		}
-	}
-	if maxTail > 60*time.Millisecond {
-		t.Fatalf("dead-primary penalty not bounded: max tail latency = %v (breaker-skip should keep it low)", maxTail)
+	for range 25 {
+		send()
 	}
 	if !mgr.Health("openai", "openai/gpt-6.2-sol").Refused {
-		t.Fatal("breaker did not open under the dead-primary load")
+		t.Fatalf("the breaker is still closed after %d failures", primaryCalls.Load())
+	}
+	before := primaryCalls.Load()
+	for range 15 {
+		send()
+	}
+	if more := primaryCalls.Load() - before; more != 0 {
+		t.Fatalf("the failing model got %d more calls", more)
 	}
 }
 
@@ -434,15 +425,18 @@ func report(t *testing.T, manager *reliability.Manager, model string, status int
 }
 
 func TestChatHedgingCutsTailLatency(t *testing.T) {
+	answered := make(chan struct{})
 	openaiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		time.Sleep(500 * time.Millisecond) // slow tail
+		select { // the slow tail lasts until the client has an answer
+		case <-answered:
+		case <-time.After(10 * time.Second):
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"id":"c","object":"chat.completion","created":1744329600,"model":"gpt-6.2-sol","choices":[{"index":0,"message":{"role":"assistant","content":"openai-slow"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`))
 	}))
 	defer openaiSrv.Close()
 
 	deepseekSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		time.Sleep(10 * time.Millisecond) // fast
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"id":"d","object":"chat.completion","created":1744329600,"model":"deepseek-chat","choices":[{"index":0,"message":{"role":"assistant","content":"deepseek-fast"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`))
 	}))
@@ -452,6 +446,9 @@ func TestChatHedgingCutsTailLatency(t *testing.T) {
 		"openai":   openaiSrv.URL + "/v1",
 		"deepseek": deepseekSrv.URL + "/v1",
 	})
+	slow := cfg.Providers["openai"]
+	slow.Timeout = time.Minute // or the fallback would answer without hedging
+	cfg.Providers["openai"] = slow
 	cfg.Auth.Mode = config.AuthModeStatic
 	cfg.Auth.StaticKeys = []config.StaticKeyConfig{
 		{Name: "k", KeyHash: middleware.HashAPIKey("secret"), RateLimit: "1000000/min", AllowedModels: []string{"openai/*", "deepseek/*"}},
@@ -470,20 +467,14 @@ func TestChatHedgingCutsTailLatency(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer secret")
 	req.Header.Set("Content-Type", "application/json")
 	res := httptest.NewRecorder()
-	start := time.Now()
 	engine.ServeHTTP(res, req)
-	elapsed := time.Since(start)
+	close(answered)
 
 	if res.Code != http.StatusOK {
 		t.Fatalf("status = %d body=%s", res.Code, res.Body.String())
 	}
-	// The hedge fires deepseek after 30ms; it wins at ~40ms, far before the 500ms
-	// slow primary, and its response is returned.
 	if !strings.Contains(res.Body.String(), "deepseek-fast") {
 		t.Fatalf("hedge did not return the fast winner: %s", res.Body.String())
-	}
-	if elapsed > 300*time.Millisecond {
-		t.Fatalf("hedged request took %v; should finish well before the 500ms tail", elapsed)
 	}
 }
 
