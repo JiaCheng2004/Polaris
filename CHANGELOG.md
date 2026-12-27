@@ -6,7 +6,7 @@ contract, and then says how to migrate.
 
 ## [Unreleased]
 
-## [0.1.0] - 2026-12-26
+## [0.1.0] - 2026-12-27
 
 The first release of Polaris, a self-hosted gateway between applications and AI providers.
 
