@@ -16,7 +16,7 @@ RUN npm run build && \
     mkdir -p dist/legal && \
     cp LICENSE NOTICE THIRD_PARTY_NOTICES.txt dist/legal/
 
-FROM nginx:1.30.9-alpine-slim@sha256:2192246648c6f5e77d39051cc572201eca0eb006a4bad0347eeab4768415b682
+FROM nginx:1.31.0-alpine-slim@sha256:241b0d0fe06250e026e7a35a008d022c9a1d3bec19442d65cc33b84d0b5dd64d
 ARG VERSION=dev
 ARG COMMIT=unknown
 ARG BUILD_DATE=unknown
