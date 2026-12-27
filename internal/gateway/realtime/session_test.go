@@ -880,6 +880,9 @@ func TestProviderKeepsToTheLimitOfTheReservation(t *testing.T) {
 			t.Error(err)
 		}
 		commands <- command
+		for err == nil { // The client has more to send, and would fail if this side hung up now.
+			_, _, err = socket.ReadMessage()
+		}
 	}))
 	defer server.Close()
 	cfg := config.Default()
