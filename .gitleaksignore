@@ -1,0 +1,10 @@
+# Owner: @JiaCheng2004. Review by 2026-10-31. These exact historical findings
+# are retired documentation/configuration examples: the public Volcengine app
+# key, OAuth placeholders, and fake API-key response fixtures. Commit-qualified
+# fingerprints cannot suppress a new finding or a changed line.
+d73c69fc2cd33a3dc72bf73145fdb672a616d75d:config/polaris.example.yaml:generic-api-key:287
+d73c69fc2cd33a3dc72bf73145fdb672a616d75d:config/polaris.live-smoke.yaml:generic-api-key:225
+d73c69fc2cd33a3dc72bf73145fdb672a616d75d:docs/API_REFERENCE.md:generic-api-key:1529
+d73c69fc2cd33a3dc72bf73145fdb672a616d75d:docs/API_REFERENCE.md:generic-api-key:1633
+d73c69fc2cd33a3dc72bf73145fdb672a616d75d:spec/phase_4_video_audio_polish/4D_full_duplex_audio_design.md:generic-api-key:39
+95140f731e00e4bb163a0ded6839de6c57013a8f:docs/API_REFERENCE.md:generic-api-key:760

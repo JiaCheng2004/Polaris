@@ -1,152 +1,227 @@
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useId, useRef, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import { X } from "@phosphor-icons/react";
+import { ErrorNote } from "./ui";
 
-function useEscape(onClose: () => void) {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
-}
+const FOCUSABLE = [
+  "a[href]",
+  "button:not([disabled])",
+  "input:not([disabled])",
+  "select:not([disabled])",
+  "textarea:not([disabled])",
+  '[tabindex]:not([tabindex="-1"])',
+].join(",");
 
-function Backdrop({ onClose }: { onClose: () => void }) {
-  return (
-    <div
-      onClick={onClose}
-      style={{
-        position: "fixed",
-        inset: 0,
-        background: "rgba(0,0,0,0.42)",
-        zIndex: 40,
-        animation: "fade var(--dur-1) var(--ease)",
-      }}
-    />
+function visibleFocusable(container: HTMLElement): HTMLElement[] {
+  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
+    (element) =>
+      element.tabIndex >= 0 &&
+      !element.hidden &&
+      element.getAttribute("aria-hidden") !== "true"
   );
 }
 
-/** Right-side drawer for create/detail forms. */
-export function Drawer({
+function useDialogBehavior(onClose?: () => void) {
+  const dialogRef = useRef<HTMLElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+
+    const previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const appRoot = document.getElementById("root");
+    const previousAriaHidden = appRoot?.getAttribute("aria-hidden") ?? null;
+    const previousOverflow = document.body.style.overflow;
+
+    if (appRoot) {
+      appRoot.inert = true;
+      appRoot.setAttribute("aria-hidden", "true");
+    }
+    document.body.style.overflow = "hidden";
+
+    const focusable = visibleFocusable(dialog);
+    const firstField = focusable.find((element) => element.matches("input, select, textarea"));
+    (firstField ?? focusable[0] ?? dialog).focus();
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onCloseRef.current?.();
+        return;
+      }
+      if (event.key !== "Tab") return;
+
+      const focusable = visibleFocusable(dialog);
+      if (focusable.length === 0) {
+        event.preventDefault();
+        dialog.focus();
+        return;
+      }
+      const first = focusable[0]!;
+      const last = focusable[focusable.length - 1]!;
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      document.body.style.overflow = previousOverflow;
+      if (appRoot) {
+        appRoot.inert = false;
+        if (previousAriaHidden === null) appRoot.removeAttribute("aria-hidden");
+        else appRoot.setAttribute("aria-hidden", previousAriaHidden);
+      }
+      if (previouslyFocused?.isConnected) previouslyFocused.focus();
+    };
+  }, []);
+
+  return dialogRef;
+}
+
+function DialogFrame({
+  variant,
   title,
   onClose,
   children,
   footer,
+  size = "default",
 }: {
+  variant: "drawer" | "modal";
   title: ReactNode;
-  onClose: () => void;
+  onClose?: () => void;
   children: ReactNode;
   footer?: ReactNode;
+  size?: "default" | "wide";
 }) {
-  useEscape(onClose);
-  return (
-    <>
-      <Backdrop onClose={onClose} />
-      <aside
+  const titleId = useId();
+  const dialogRef = useDialogBehavior(onClose);
+
+  return createPortal(
+    <div
+      className="dialog-layer"
+      role="presentation"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) onClose?.();
+      }}
+    >
+      <section
+        ref={dialogRef}
+        className={`dialog dialog-${variant} dialog-${size}`}
         role="dialog"
         aria-modal="true"
-        style={{
-          position: "fixed",
-          top: 0,
-          right: 0,
-          height: "100dvh",
-          width: "min(460px, 94vw)",
-          background: "var(--surface-1)",
-          borderLeft: "1px solid var(--border-strong)",
-          zIndex: 60,
-          display: "flex",
-          flexDirection: "column",
-          boxShadow: "var(--shadow-pop)",
-        }}
+        aria-labelledby={titleId}
+        tabIndex={-1}
       >
-        <header className="panel-head">
-          <h2 className="panel-title">{title}</h2>
-          <button className="btn btn-ghost btn-sm" onClick={onClose} aria-label="Close">
-            ✕
-          </button>
+        <header className="dialog-head">
+          <h2 id={titleId} className="dialog-title">{title}</h2>
+          {onClose && (
+            <button type="button" className="btn btn-ghost btn-sm" onClick={onClose} aria-label="Close dialog">
+              <X size={17} aria-hidden />
+            </button>
+          )}
         </header>
-        <div style={{ padding: "var(--pad-panel)", overflowY: "auto", flex: 1 }}>{children}</div>
-        {footer && (
-          <footer
-            className="panel-head"
-            style={{ borderTop: "1px solid var(--border)", borderBottom: "none", justifyContent: "flex-end" }}
-          >
-            {footer}
-          </footer>
-        )}
-      </aside>
-    </>
+        <div className="dialog-body">{children}</div>
+        {footer ? <footer className="dialog-footer">{footer}</footer> : null}
+      </section>
+    </div>,
+    document.body
   );
 }
 
-/** Centered modal for confirmations and one-time reveals. */
+/** Drawer on the right side with a form. It cannot be closed while the form is being sent. */
+export function FormDrawer({
+  title,
+  submitLabel,
+  canSubmit,
+  pending,
+  error,
+  onSubmit,
+  onClose,
+  children,
+}: {
+  title: ReactNode;
+  submitLabel: string;
+  canSubmit: boolean;
+  pending: boolean;
+  error: string | null;
+  onSubmit: () => void;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  const formId = useId();
+  const close = () => {
+    if (!pending) onClose();
+  };
+  return (
+    <DialogFrame
+      variant="drawer"
+      title={title}
+      onClose={close}
+      footer={
+        <>
+          <button type="button" className="btn btn-sm" onClick={close} disabled={pending}>
+            Cancel
+          </button>
+          <button type="submit" form={formId} className="btn btn-primary btn-sm" disabled={!canSubmit || pending}>
+            {pending ? "Saving…" : submitLabel}
+          </button>
+        </>
+      }
+    >
+      <form
+        id={formId}
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (canSubmit && !pending) onSubmit();
+        }}
+      >
+        {children}
+        {error && <ErrorNote title="This could not be saved" message={error} />}
+      </form>
+    </DialogFrame>
+  );
+}
+
+/** Centered dialog. Without `onClose`, only its own buttons close it. */
 export function Modal({
   title,
   onClose,
   children,
   footer,
-  width = 460,
+  size,
 }: {
   title: ReactNode;
-  onClose: () => void;
+  onClose?: () => void;
   children: ReactNode;
   footer?: ReactNode;
-  width?: number;
+  size?: "default" | "wide";
 }) {
-  useEscape(onClose);
   return (
-    <>
-      <Backdrop onClose={onClose} />
-      <div
-        role="dialog"
-        aria-modal="true"
-        style={{
-          position: "fixed",
-          top: "50%",
-          left: "50%",
-          transform: "translate(-50%,-50%)",
-          width: `min(${width}px, 94vw)`,
-          maxHeight: "90dvh",
-          background: "var(--surface-1)",
-          border: "1px solid var(--border-strong)",
-          borderRadius: "var(--radius-2)",
-          zIndex: 60,
-          display: "flex",
-          flexDirection: "column",
-          boxShadow: "var(--shadow-pop)",
-        }}
-      >
-        <header className="panel-head">
-          <h2 className="panel-title">{title}</h2>
-          <button className="btn btn-ghost btn-sm" onClick={onClose} aria-label="Close">
-            ✕
-          </button>
-        </header>
-        <div style={{ padding: "var(--pad-panel)", overflowY: "auto" }}>{children}</div>
-        {footer && (
-          <footer
-            className="panel-head"
-            style={{ borderTop: "1px solid var(--border)", borderBottom: "none", justifyContent: "flex-end" }}
-          >
-            {footer}
-          </footer>
-        )}
-      </div>
-    </>
+    <DialogFrame variant="modal" title={title} onClose={onClose} footer={footer} size={size}>
+      {children}
+    </DialogFrame>
   );
 }
 
+/** Asks before a change that cannot be undone. */
 export function ConfirmDialog({
   title,
   body,
-  confirmLabel = "Confirm",
-  danger,
+  confirmLabel,
   onConfirm,
   onClose,
 }: {
   title: string;
   body: ReactNode;
-  confirmLabel?: string;
-  danger?: boolean;
+  confirmLabel: string;
   onConfirm: () => void;
   onClose: () => void;
 }) {
@@ -156,11 +231,10 @@ export function ConfirmDialog({
       onClose={onClose}
       footer={
         <>
-          <button className="btn btn-sm" onClick={onClose}>
-            Cancel
-          </button>
+          <button type="button" className="btn btn-sm" onClick={onClose}>Cancel</button>
           <button
-            className={`btn btn-sm ${danger ? "btn-danger" : "btn-primary"}`}
+            type="button"
+            className="btn btn-danger btn-sm"
             onClick={() => {
               onConfirm();
               onClose();
@@ -171,7 +245,7 @@ export function ConfirmDialog({
         </>
       }
     >
-      <div style={{ fontSize: 13, color: "var(--text-2)" }}>{body}</div>
+      <div className="dialog-copy">{body}</div>
     </Modal>
   );
 }

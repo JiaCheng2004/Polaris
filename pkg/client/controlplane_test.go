@@ -99,7 +99,7 @@ func TestControlPlaneClient(t *testing.T) {
 
 	keys, err := client.ListVirtualKeys(context.Background(), &ListVirtualKeysParams{
 		ProjectID:      "proj_123",
-		IncludeRevoked: boolPtr(true),
+		IncludeRevoked: new(true),
 	})
 	if err != nil {
 		t.Fatalf("ListVirtualKeys() error = %v", err)

@@ -1,55 +1,55 @@
 package files
 
-import "sync"
+import (
+	"context"
+	"sync"
+)
 
-// lockTable is a keyed mutex with reference counting: it serializes work per key
-// (a file+provider materialization) while keeping the map bounded by the number
-// of *concurrent* keys, not the total number of keys ever seen. The previous
-// implementation used a package-global sync.Map that never evicted, so it grew
-// unbounded over the process lifetime (B5b).
+// lockTable is a mutex for each key. It holds only the keys in use.
 type lockTable struct {
 	mu    sync.Mutex
-	locks map[string]*refLock
+	locks map[string]*keyLock
 }
 
-type refLock struct {
-	mu   sync.Mutex
-	refs int
+type keyLock struct {
+	held  chan struct{}
+	users int
 }
 
 func newLockTable() *lockTable {
-	return &lockTable{locks: make(map[string]*refLock)}
+	return &lockTable{locks: make(map[string]*keyLock)}
 }
 
-// acquire locks key and returns a release function. The entry is removed once no
-// goroutine holds or is waiting on it.
-func (t *lockTable) acquire(key string) func() {
+// acquire waits for the lock of key until ctx ends. The returned function
+// releases the lock.
+func (t *lockTable) acquire(ctx context.Context, key string) (func(), error) {
 	t.mu.Lock()
-	rl, ok := t.locks[key]
-	if !ok {
-		rl = &refLock{}
-		t.locks[key] = rl
+	lock := t.locks[key]
+	if lock == nil {
+		lock = &keyLock{held: make(chan struct{}, 1)}
+		t.locks[key] = lock
 	}
-	rl.refs++
+	lock.users++
 	t.mu.Unlock()
 
-	rl.mu.Lock()
-	return func() {
-		rl.mu.Unlock()
-		t.mu.Lock()
-		rl.refs--
-		if rl.refs == 0 {
-			delete(t.locks, key)
-		}
-		t.mu.Unlock()
+	select {
+	case lock.held <- struct{}{}:
+		return func() {
+			<-lock.held
+			t.leave(key, lock)
+		}, nil
+	case <-ctx.Done():
+		t.leave(key, lock)
+		return nil, ctx.Err()
 	}
 }
 
-// size reports the number of live lock entries (test/metric helper).
-func (t *lockTable) size() int {
+func (t *lockTable) leave(key string, lock *keyLock) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return len(t.locks)
+	if lock.users--; lock.users == 0 {
+		delete(t.locks, key)
+	}
 }
 
 var materializeLocks = newLockTable()

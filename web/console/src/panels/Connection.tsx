@@ -1,78 +1,100 @@
-import { useState } from "react";
-import { useConnection } from "../state/connection";
-import { useTheme } from "../state/theme";
+import { useState, type FormEvent } from "react";
+import { Moon, Sun } from "@phosphor-icons/react";
 import { ErrorNote } from "../components/ui";
+import { BASE_URL_SETTING, useConnection } from "../state/connection";
+import { readSetting } from "../state/storage";
+import { useTheme } from "../state/theme";
 
 export function Connection() {
-  const { connect, status, error } = useConnection();
-  const { theme, mode, toggleTheme, toggleMode } = useTheme();
-  const [baseURL, setBaseURL] = useState(
-    localStorage.getItem("polaris.baseURL") ?? "http://localhost:8080"
-  );
-  const [token, setToken] = useState("");
-  const busy = status === "connecting";
+  const { connect, connecting, error } = useConnection();
+  const { resolvedTheme, toggleTheme } = useTheme();
+  const [baseURL, setBaseURL] = useState(() => readSetting(BASE_URL_SETTING) ?? "http://localhost:8080");
+  const [credential, setCredential] = useState("");
 
-  const submit = (e: React.FormEvent) => {
-    e.preventDefault();
-    connect(baseURL, token).catch(() => {});
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    void connect(baseURL, credential);
   };
 
   return (
-    <div style={{ minHeight: "100dvh", display: "grid", placeItems: "center", padding: 20, background: "var(--bg)" }}>
-      <div style={{ position: "fixed", top: 16, right: 16, display: "flex", gap: 8 }}>
-        <button className="btn btn-sm" onClick={toggleMode}>
-          {mode === "advanced" ? "Advanced" : "Standard"}
-        </button>
-        <button className="btn btn-sm" onClick={toggleTheme}>
-          {theme === "light" ? "Dark" : "Light"}
+    <main id="main-content" className="connection-page" tabIndex={-1}>
+      <div className="connection-actions">
+        <button
+          type="button"
+          className="btn btn-ghost btn-sm"
+          onClick={toggleTheme}
+          aria-label={`Switch to ${resolvedTheme === "light" ? "dark" : "light"} theme`}
+        >
+          {resolvedTheme === "light" ? <Moon size={17} aria-hidden /> : <Sun size={17} aria-hidden />}
         </button>
       </div>
 
       <form
         onSubmit={submit}
-        className="panel"
-        style={{ width: "min(440px, 94vw)", padding: "28px" }}
+        className="panel connection-card"
+        aria-labelledby="connection-title"
+        aria-busy={connecting}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: 9, marginBottom: 4 }}>
-          <span aria-hidden style={{ width: 12, height: 12, borderRadius: "50%", background: "var(--accent)" }} />
-          <h1 style={{ fontSize: 22 }}>Polaris Console</h1>
+        <div className="connection-brand">
+          <span className="brand-mark brand-mark-large" aria-hidden />
+          <h1 id="connection-title">Polaris Console</h1>
         </div>
-        <p style={{ color: "var(--text-2)", fontSize: 13, marginTop: 0, marginBottom: 20 }}>
-          Connect to a Polaris gateway with an admin credential.
+        <p className="connection-intro">
+          Connect to a Polaris gateway. The management pages require a credential with the{" "}
+          <code>project:admin</code> action.
         </p>
 
-        <div className="field" style={{ marginBottom: 14 }}>
+        <div className="field field-spaced">
           <label htmlFor="base">Gateway base URL</label>
-          <input id="base" className="input mono" value={baseURL} onChange={(e) => setBaseURL(e.target.value)} placeholder="http://localhost:8080" autoComplete="off" spellCheck={false} />
+          <input
+            id="base"
+            className="input mono"
+            value={baseURL}
+            onChange={(event) => setBaseURL(event.target.value)}
+            placeholder="http://localhost:8080"
+            autoComplete="off"
+            spellCheck={false}
+          />
         </div>
 
-        <div className="field" style={{ marginBottom: 8 }}>
-          <label htmlFor="tok">Admin bearer token</label>
-          <input id="tok" className="input mono" type="password" value={token} onChange={(e) => setToken(e.target.value)} placeholder="admin key or polaris-sk-live-…" autoComplete="off" spellCheck={false} />
+        <div className="field">
+          <label htmlFor="credential">Project credential</label>
+          <input
+            id="credential"
+            className="input mono"
+            type="password"
+            value={credential}
+            onChange={(event) => setCredential(event.target.value)}
+            placeholder="plr_production_…"
+            aria-describedby="credential-hint"
+            autoComplete="new-password"
+            spellCheck={false}
+          />
         </div>
 
-        <p className="meta" style={{ marginBottom: 16, lineHeight: 1.6, textTransform: "none" }}>
-          This is the raw admin key whose hash is your gateway's
-          <span className="mono"> bootstrap_admin_key_hash</span>, or an{" "}
-          <span className="mono">is_admin</span> virtual key. First-time setup?{" "}
-          <a href="https://github.com/JiaCheng2004/Polaris/blob/main/docs/CONSOLE.md#getting-an-admin-token" target="_blank" rel="noreferrer">
-            How to get a token
+        <p id="credential-hint" className="meta connection-help">
+          Leave this empty if the gateway runs without authentication. In production, the first administrator
+          credential comes from the{" "}
+          <a href="https://github.com/JiaCheng2004/Polaris/blob/main/docs/AUTHENTICATION.md#the-first-administrator" target="_blank" rel="noreferrer">
+            bootstrap command
           </a>
           .
         </p>
 
-        {error && <div style={{ marginBottom: 14 }}><ErrorNote message={error} /></div>}
+        {error && <div className="connection-error"><ErrorNote title="Not connected" message={error} /></div>}
 
-        <button className="btn btn-primary" type="submit" disabled={busy || !baseURL || !token} style={{ width: "100%", justifyContent: "center", height: 38 }}>
-          {busy ? "Connecting…" : "Connect"}
+        <button
+          className="btn btn-primary connection-submit"
+          type="submit"
+          disabled={connecting || baseURL.trim() === ""}
+        >
+          {connecting ? "Connecting…" : "Connect"}
         </button>
 
-        <p className="meta" style={{ marginTop: 16, lineHeight: 1.6, textTransform: "none" }}>
-          The token is a full-control admin credential. It is kept only in this tab's
-          session storage and is cleared when the tab closes. Provider secrets are
-          never stored or shown.
+        <p className="meta connection-privacy">
+          The credential stays in memory only. Refreshing, closing, or disconnecting clears it.
         </p>
       </form>
-    </div>
+    </main>
   );
 }

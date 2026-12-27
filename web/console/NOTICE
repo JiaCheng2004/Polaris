@@ -1,0 +1,9 @@
+Polaris Console
+Copyright 2026 Polaris Authors
+
+This product includes software developed by the Polaris Authors and is licensed
+under the Apache License, Version 2.0. A copy is included in LICENSE.
+
+The compiled console includes MIT-licensed runtime dependencies. Their complete
+inventory, copyright notices, and license texts are included in
+THIRD_PARTY_NOTICES.txt.

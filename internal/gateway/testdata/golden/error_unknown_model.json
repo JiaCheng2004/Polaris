@@ -1,7 +1,7 @@
 {
   "error": {
     "code": "unknown_model",
-    "message": "Requested model is not registered.",
+    "message": "No model with this name is available on this gateway. GET /v1/models lists the available ones.",
     "param": "model",
     "type": "model_not_found"
   }

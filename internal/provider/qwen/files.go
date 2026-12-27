@@ -1,178 +1,131 @@
 package qwen
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
-	"mime/multipart"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
 	"github.com/JiaCheng2004/Polaris/internal/apierror"
 	"github.com/JiaCheng2004/Polaris/internal/modality"
+	"github.com/JiaCheng2004/Polaris/internal/provider/common/multipartstream"
+	"github.com/JiaCheng2004/Polaris/internal/transport"
 )
 
 type FilesAdapter struct {
-	client   *Client
-	provider string
+	client       *Client
+	filesBaseURL string
 }
 
-func NewFilesAdapter(client *Client, provider string) *FilesAdapter {
-	return &FilesAdapter{client: client, provider: provider}
+const (
+	maxFilesResponseBytes    = 64 << 10
+	maxFileExtractBytes      = 150_000_000
+	maxImageFileExtractBytes = 20_000_000
+)
+
+func NewFilesAdapter(client *Client, filesBaseURL string) *FilesAdapter {
+	return &FilesAdapter{client: client, filesBaseURL: strings.TrimRight(strings.TrimSpace(filesBaseURL), "/")}
 }
 
-func (a *FilesAdapter) Upload(ctx context.Context, req *modality.FileUploadRequest) (*modality.ProviderFileHandle, error) {
-	if req == nil || req.Body == nil {
-		return nil, apierror.NewError(http.StatusBadRequest, "invalid_request_error", "missing_file", "file", "File body is required.")
+// Materialize uploads a stored file so that later requests can refer to it.
+func (a *FilesAdapter) Materialize(ctx context.Context, req *modality.FileMaterializeRequest) (*modality.ProviderFileHandle, error) {
+	providerMaxBytes := int64(maxFileExtractBytes)
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(req.MimeType)), "image/") {
+		providerMaxBytes = maxImageFileExtractBytes
 	}
-	data, err := io.ReadAll(req.Body)
+	maxBytes := multipartstream.Limit(req.MaxBytes, providerMaxBytes)
+	if req.Size > maxBytes {
+		return nil, fileTooLargeError(maxBytes)
+	}
+	upload, err := multipartstream.New(ctx, []multipartstream.Field{{Name: "purpose", Value: "file-extract"}}, multipartstream.File{
+		FieldName: "file",
+		Filename:  req.Filename,
+		MediaType: req.MimeType,
+		Body:      req.Body,
+		Size:      req.Size,
+		MaxBytes:  maxBytes,
+	})
 	if err != nil {
-		return nil, fmt.Errorf("read qwen file body: %w", err)
-	}
-	filename := strings.TrimSpace(req.Filename)
-	if filename == "" {
-		filename = "file"
-	}
-	var body bytes.Buffer
-	writer := multipart.NewWriter(&body)
-	part, err := writer.CreateFormFile("file", filename)
-	if err != nil {
-		return nil, fmt.Errorf("create qwen file part: %w", err)
-	}
-	if _, err := part.Write(data); err != nil {
-		return nil, fmt.Errorf("write qwen file part: %w", err)
-	}
-	if err := writer.Close(); err != nil {
-		return nil, fmt.Errorf("close qwen multipart writer: %w", err)
-	}
-
-	var response qwenFileResponse
-	if err := a.multipart(ctx, "/files?purpose=file-extract", body.Bytes(), writer.FormDataContentType(), &response); err != nil {
 		return nil, err
 	}
-	return response.handle(a.provider, req.MimeType, int64(len(data))), nil
-}
+	defer func() { _ = upload.Close() }()
 
-func (a *FilesAdapter) Get(ctx context.Context, providerFileID string) (*modality.ProviderFileHandle, error) {
-	providerFileID = strings.TrimSpace(providerFileID)
-	if providerFileID == "" {
-		return nil, apierror.NewError(http.StatusBadRequest, "invalid_request_error", "missing_file_id", "file_id", "Provider file id is required.")
-	}
-	var response qwenFileResponse
-	if err := a.jsonRequest(ctx, http.MethodGet, "/files/"+providerFileID, nil, &response); err != nil {
+	endpoint, err := a.endpoint("/files")
+	if err != nil {
 		return nil, err
 	}
-	return response.handle(a.provider, "", 0), nil
+	var response qwenFileResponse
+	var handle *modality.ProviderFileHandle
+	if err := multipartstream.Post(ctx, a.client.Client, endpoint, upload, maxFilesResponseBytes, &response, func() error {
+		var handleErr error
+		handle, handleErr = response.handle(req.MimeType)
+		return handleErr
+	}); err != nil {
+		if strings.TrimSpace(response.ID) != "" {
+			a.deleteRejectedUpload(ctx, response.ID)
+		}
+		return nil, err
+	}
+	return handle, nil
 }
 
 func (a *FilesAdapter) Delete(ctx context.Context, providerFileID string) error {
 	providerFileID = strings.TrimSpace(providerFileID)
 	if providerFileID == "" {
-		return apierror.NewError(http.StatusBadRequest, "invalid_request_error", "missing_file_id", "file_id", "Provider file id is required.")
+		return apierror.InvalidRequest("missing_file_id", "file_id", "Provider file id is required.")
 	}
-	return a.jsonRequest(ctx, http.MethodDelete, "/files/"+providerFileID, nil, nil)
-}
-
-func (a *FilesAdapter) Materialize(ctx context.Context, req *modality.FileMaterializeRequest) (*modality.ProviderFileHandle, error) {
-	if req == nil || len(req.InlineSrc) == 0 {
-		return nil, apierror.NewError(http.StatusBadRequest, "invalid_request_error", "missing_file_bytes", "file", "Qwen file materialization requires file bytes.")
+	endpoint, err := a.endpoint("/files/" + url.PathEscape(providerFileID))
+	if err != nil {
+		return err
 	}
-	return a.Upload(ctx, &modality.FileUploadRequest{
-		Body:     bytes.NewReader(req.InlineSrc),
-		Size:     req.Size,
-		Filename: req.Filename,
-		MimeType: req.MimeType,
-		Purpose:  modality.FilePurposeFileExtract,
-	})
+	return a.client.JSON(ctx, http.MethodDelete, endpoint, nil, nil, transport.WithMaxResponseBytes(maxFilesResponseBytes), transport.WithMissingOK())
 }
 
 type qwenFileResponse struct {
-	ID        string `json:"id"`
-	Object    string `json:"object"`
-	Bytes     int64  `json:"bytes"`
-	Filename  string `json:"filename"`
-	Purpose   string `json:"purpose"`
-	CreatedAt int64  `json:"created_at"`
+	ID      string `json:"id"`
+	Object  string `json:"object"`
+	Purpose string `json:"purpose"`
+	Status  string `json:"status"`
 }
 
-func (r qwenFileResponse) handle(provider string, fallbackMime string, fallbackSize int64) *modality.ProviderFileHandle {
-	createdAt := time.Now().UTC()
-	if r.CreatedAt > 0 {
-		createdAt = time.Unix(r.CreatedAt, 0).UTC()
+func (r qwenFileResponse) handle(mediaType string) (*modality.ProviderFileHandle, error) {
+	providerFileID := strings.TrimSpace(r.ID)
+	if providerFileID == "" || strings.TrimSpace(r.Object) != "file" {
+		return nil, apierror.InvalidResponse("Qwen returned an invalid file object.")
 	}
-	size := r.Bytes
-	if size == 0 {
-		size = fallbackSize
+	if strings.TrimSpace(r.Purpose) != "file-extract" {
+		return nil, apierror.InvalidResponse("Qwen returned a file with an unexpected purpose.")
 	}
-	return &modality.ProviderFileHandle{
-		Provider:       provider,
-		ProviderFileID: r.ID,
-		Purpose:        modality.FilePurposeFileExtract,
-		SizeBytes:      size,
-		MimeType:       fallbackMime,
-		CreatedAt:      createdAt,
+	if strings.TrimSpace(r.Status) != "processed" {
+		return nil, apierror.InvalidResponse("Qwen returned a file that is not ready for use.")
 	}
+	return &modality.ProviderFileHandle{ProviderFileID: providerFileID, MimeType: mediaType}, nil
 }
 
-func (a *FilesAdapter) multipart(ctx context.Context, path string, payload []byte, contentType string, out any) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.client.BaseURL()+path, bytes.NewReader(payload))
-	if err != nil {
-		return fmt.Errorf("build qwen files request: %w", err)
+func (a *FilesAdapter) endpoint(path string) (string, error) {
+	if a == nil || a.client == nil || a.filesBaseURL == "" {
+		return "", apierror.NewError(http.StatusServiceUnavailable, "provider_error", "provider_files_unconfigured", "", "Qwen Files API is not configured.")
 	}
-	req.Header.Set("Authorization", "Bearer "+a.client.APIKey())
-	req.Header.Set("Content-Type", contentType)
-	req.Header.Set("Accept", "application/json")
-	resp, err := a.client.HTTPClient().Do(req)
-	if err != nil {
-		return apierror.ProviderTransportError(err, "Qwen")
-	}
-	defer func() {
-		_ = resp.Body.Close()
-	}()
-	if resp.StatusCode >= http.StatusBadRequest {
-		return a.client.APIError(resp)
-	}
-	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
-		return apierror.NewError(http.StatusBadGateway, "provider_error", "provider_invalid_response", "", "Qwen returned an invalid file response.")
-	}
-	return nil
+	return a.filesBaseURL + path, nil
 }
 
-func (a *FilesAdapter) jsonRequest(ctx context.Context, method string, path string, body any, out any) error {
-	var reader io.Reader
-	if body != nil {
-		payload, err := json.Marshal(body)
-		if err != nil {
-			return fmt.Errorf("marshal qwen files request: %w", err)
-		}
-		reader = bytes.NewReader(payload)
+func (a *FilesAdapter) deleteRejectedUpload(ctx context.Context, providerFileID string) {
+	if strings.TrimSpace(providerFileID) == "" {
+		return
 	}
-	req, err := http.NewRequestWithContext(ctx, method, a.client.BaseURL()+path, reader)
-	if err != nil {
-		return fmt.Errorf("build qwen files request: %w", err)
-	}
-	req.Header.Set("Authorization", "Bearer "+a.client.APIKey())
-	req.Header.Set("Accept", "application/json")
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	resp, err := a.client.HTTPClient().Do(req)
-	if err != nil {
-		return apierror.ProviderTransportError(err, "Qwen")
-	}
-	defer func() {
-		_ = resp.Body.Close()
-	}()
-	if resp.StatusCode >= http.StatusBadRequest {
-		return a.client.APIError(resp)
-	}
-	if out != nil {
-		if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
-			return apierror.NewError(http.StatusBadGateway, "provider_error", "provider_invalid_response", "", "Qwen returned an invalid file response.")
-		}
-	}
-	return nil
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	_ = a.Delete(cleanupCtx, providerFileID)
+}
+
+func fileTooLargeError(maxBytes int64) error {
+	return apierror.NewError(
+		http.StatusRequestEntityTooLarge,
+		"invalid_request_error",
+		"file_too_large",
+		"file",
+		fmt.Sprintf("Qwen file extraction accepts at most %d bytes for this media type.", maxBytes),
+	)
 }

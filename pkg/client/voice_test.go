@@ -22,7 +22,7 @@ func TestCreateSpeech(t *testing.T) {
 
 	client := newTestClient(t, server.URL)
 	response, err := client.CreateSpeech(context.Background(), &SpeechRequest{
-		Model:          "openai/tts-1",
+		Model:          "openai/speech-model",
 		Input:          "Hello",
 		Voice:          "nova",
 		ResponseFormat: "wav",

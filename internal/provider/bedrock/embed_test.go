@@ -2,106 +2,66 @@ package bedrock
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net/http"
-	"net/http/httptest"
-	"strings"
+	"slices"
 	"testing"
-	"time"
 
-	"github.com/JiaCheng2004/Polaris/internal/config"
 	"github.com/JiaCheng2004/Polaris/internal/modality"
 )
 
-func TestEmbedAdapterEmbed(t *testing.T) {
-	t.Parallel()
+const testEmbedModel = "bedrock/amazon.titan-embed-text-v2:0"
 
-	type observedRequest struct {
-		Path    string
-		Payload embedRequest
-	}
-
-	observed := observedRequest{}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		observed.Path = r.URL.Path
-		if got := r.Header.Get("Authorization"); !strings.HasPrefix(got, "AWS4-HMAC-SHA256 ") {
-			t.Fatalf("authorization = %q", got)
+func TestEmbed(t *testing.T) {
+	var inputs []string
+	client := connectTo(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.EscapedPath() != "/model/amazon.titan-embed-text-v2:0/invoke" {
+			t.Errorf("path = %s", r.URL.EscapedPath())
 		}
-		if err := json.NewDecoder(r.Body).Decode(&observed.Payload); err != nil {
-			t.Fatalf("decode request: %v", err)
+		var request embedRequest
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil || !request.Normalize {
+			t.Errorf("request = %+v, %v", request, err)
 		}
-		_ = json.NewEncoder(w).Encode(embedResponse{
-			Embedding:           []float32{0.25, -0.5, 1.25},
-			InputTextTokenCount: 7,
-		})
-	}))
-	defer server.Close()
-
-	client := NewClient(config.ProviderConfig{
-		BaseURL:         server.URL,
-		Location:        "us-east-1",
-		AccessKeyID:     "AKIAEXAMPLE",
-		AccessKeySecret: "secret",
-		Timeout:         time.Second,
+		inputs = append(inputs, request.InputText)
+		_, _ = io.WriteString(w, `{"embedding":[0.25,-0.5],"inputTextTokenCount":7}`)
 	})
-	adapter := NewEmbedAdapter(client, "bedrock/amazon.titan-embed-text-v2:0")
-	dimensions := 512
+	adapter := NewEmbedAdapter(client, testEmbedModel)
 
-	resp, err := adapter.Embed(context.Background(), &modality.EmbedRequest{
-		Model:          "bedrock/amazon.titan-embed-text-v2:0",
-		Input:          modality.NewSingleEmbedInput("hello"),
-		Dimensions:     &dimensions,
-		EncodingFormat: "base64",
-	})
+	response, err := adapter.Embed(context.Background(), &modality.EmbedRequest{Model: testEmbedModel, Input: modality.NewMultiEmbedInput("a", "b")})
 	if err != nil {
-		t.Fatalf("Embed() error = %v", err)
+		t.Fatal(err)
+	}
+	if !slices.Equal(inputs, []string{"a", "b"}) || len(response.Data) != 2 || response.Data[1].Index != 1 || response.Usage.PromptTokens != 14 || response.Usage.TotalTokens != 14 {
+		t.Errorf("inputs %q, response %+v", inputs, response)
+	}
+	if got := response.Data[0].Embedding.Float32; !slices.Equal(got, []float32{0.25, -0.5}) {
+		t.Errorf("embedding = %v", got)
 	}
 
-	if observed.Path != "/model/amazon.titan-embed-text-v2:0/invoke" {
-		t.Fatalf("path = %q", observed.Path)
+	response, err = adapter.Embed(context.Background(), &modality.EmbedRequest{Input: modality.NewSingleEmbedInput("a"), EncodingFormat: "base64"})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if observed.Payload.InputText != "hello" {
-		t.Fatalf("inputText = %q", observed.Payload.InputText)
-	}
-	if observed.Payload.Dimensions == nil || *observed.Payload.Dimensions != 512 {
-		t.Fatalf("dimensions = %#v", observed.Payload.Dimensions)
-	}
-	if !observed.Payload.Normalize {
-		t.Fatal("expected normalize=true")
-	}
-	if resp.Model != "bedrock/amazon.titan-embed-text-v2:0" {
-		t.Fatalf("model = %q", resp.Model)
-	}
-	if resp.Usage.PromptTokens != 7 || resp.Usage.TotalTokens != 7 {
-		t.Fatalf("usage = %#v", resp.Usage)
-	}
-	if len(resp.Data) != 1 || resp.Data[0].Embedding.Base64 == "" {
-		t.Fatalf("response = %#v", resp)
-	}
-	if _, err := base64.StdEncoding.DecodeString(resp.Data[0].Embedding.Base64); err != nil {
-		t.Fatalf("decode base64 embedding: %v", err)
+	if got := response.Data[0].Embedding.Base64; got != "AACAPgAAAL8=" || response.Model != testEmbedModel {
+		t.Errorf("base64 embedding = %q of %s", got, response.Model)
 	}
 }
 
-func TestEmbedAdapterRejectsUnsupportedDimensions(t *testing.T) {
-	t.Parallel()
-
-	client := NewClient(config.ProviderConfig{
-		BaseURL:         "https://example.com",
-		Location:        "us-east-1",
-		AccessKeyID:     "AKIAEXAMPLE",
-		AccessKeySecret: "secret",
-		Timeout:         time.Second,
+func TestEmbedChecksDimensions(t *testing.T) {
+	client := connectTo(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"embedding":[0.25,-0.5],"inputTextTokenCount":7}`)
 	})
-	adapter := NewEmbedAdapter(client, "bedrock/amazon.titan-embed-text-v2:0")
-	dimensions := 384
-
-	if _, err := adapter.Embed(context.Background(), &modality.EmbedRequest{
-		Model:      "bedrock/amazon.titan-embed-text-v2:0",
-		Input:      modality.NewSingleEmbedInput("hello"),
-		Dimensions: &dimensions,
-	}); err == nil {
-		t.Fatal("expected dimensions error")
+	for dimensions, want := range map[int]struct {
+		status int
+		code   string
+	}{
+		384: {http.StatusBadRequest, "invalid_dimensions"},
+		256: {http.StatusBadGateway, "provider_invalid_response"}, // the answer has two
+	} {
+		_, err := NewEmbedAdapter(client, testEmbedModel).Embed(context.Background(), &modality.EmbedRequest{
+			Input: modality.NewSingleEmbedInput("a"), Dimensions: &dimensions,
+		})
+		wantError(t, err, want.status, want.code)
 	}
 }

@@ -1,7 +1,8 @@
-# Polaris container default config for published edge images.
-# Operators can still mount /etc/polaris/polaris.yaml to replace this file.
+# The configuration inside the published image. It is for evaluation, so that an image that somebody
+# starts without a configuration never becomes a production gateway by accident. Mount a file of
+# your own at /etc/polaris/polaris.yaml to replace it.
 
-version: 2
+version: 3
 
 imports:
   - ./providers/openai.yaml
@@ -9,13 +10,19 @@ imports:
   - ./routing/local.yaml
 
 runtime:
+  deployment:
+    profile: evaluation
+    environment: edge
+
   server:
     host: 0.0.0.0
     port: 8080
     read_timeout: 30s
+    read_header_timeout: 10s
     write_timeout: 120s
     shutdown_timeout: 15s
     max_body_bytes: 67108864
+    max_header_bytes: 1048576
     cors:
       enabled: true
       allowed_origins:
@@ -23,22 +30,22 @@ runtime:
         - http://localhost:*
         - http://127.0.0.1
         - http://127.0.0.1:*
-      allowed_headers: [Authorization, Content-Type, X-Request-ID, X-Polaris-Admin-Key]
-      allowed_methods: [GET, POST, DELETE, OPTIONS]
-      exposed_headers: [X-Request-ID, X-RateLimit-Remaining, Retry-After, X-Polaris-Fallback, X-Polaris-Resolved-Model, X-Polaris-Resolved-Provider]
+      allowed_headers: [Authorization, Content-Type, X-Request-ID, Idempotency-Key]
+      allowed_methods: [GET, POST, PATCH, DELETE, OPTIONS]
+      exposed_headers: [X-Request-ID, X-RateLimit-Remaining, Retry-After, X-Trace-ID, X-Polaris-Cache, X-Polaris-Fallback, X-Polaris-Resolved-Model, X-Polaris-Resolved-Provider, X-Polaris-Routing-Mode]
       allow_credentials: false
       max_age: 1h
 
   auth:
     mode: none
     static_keys: []
-    admin_key_hash: ""
 
   store:
     driver: sqlite
     dsn: /var/lib/polaris/polaris.db
     max_connections: 1
     log_retention_days: 30
+    audit_retention_days: 365
     log_buffer_size: 1000
     log_flush_interval: 5s
 
@@ -47,7 +54,6 @@ runtime:
     rate_limit:
       enabled: true
       default: 60/min
-      window: sliding
     response_cache:
       enabled: false
       ttl: 24h
@@ -57,7 +63,8 @@ runtime:
   files:
     enabled: true
     ingestion:
-      max_upload_bytes: 524288000
+      allow_url: false
+      max_upload_bytes: 52428800
       allowed_mime:
         - application/pdf
         - application/json
@@ -73,6 +80,7 @@ runtime:
     storage:
       inline_max_bytes: 5242880
       blob_store: disk
+      deployment_id: edge-files
       disk_path: /var/lib/polaris/files
     downloads:
       token_ttl: 10m
@@ -83,32 +91,13 @@ runtime:
         - metadata.google.internal
     materialization:
       inline_fallback_max: 5242880
-    understanding:
-      enabled: true
-      mode: explicit
-      profile: fast
-      max_bytes: 5242880
-      max_text_chars: 12000
-      cache_artifacts: true
-      chunking:
-        enabled: true
-        max_chars: 1800
-        overlap_chars: 200
-      processors: []
-
+    lifecycle:
+      upload_grace_period: 1h
   observability:
     metrics:
       enabled: true
       path: /metrics
+      listen_address: 127.0.0.1:9090
     logging:
       level: info
       format: json
-
-providers:
-  openai:
-    models:
-      use: [gpt-5.5, gpt-5.4-mini, gpt-4o, gpt-4o-mini, gpt-image-2]
-
-  anthropic:
-    models:
-      use: [claude-opus-4-6, claude-haiku-4-5-20251001, claude-sonnet-4-6]

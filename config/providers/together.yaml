@@ -1,14 +1,12 @@
-version: 2
+version: 3
 
 providers:
   together:
+    deployment_id: together-default
     credentials:
       api_key: ${TOGETHER_API_KEY}
     transport:
       base_url: https://api.together.xyz/v1
-      timeout: 60s
+      timeout: 120s
     models:
-      use: [meta-llama/Llama-3.3-70B-Instruct-Turbo]
-      overrides:
-        meta-llama/Llama-3.3-70B-Instruct-Turbo:
-          context_window: 131072
+      use: [moonshotai/Kimi-K3.1-Pro, zai-org/GLM-5.3, zai-org/GLM-5.3-Flash]

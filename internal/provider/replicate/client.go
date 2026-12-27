@@ -1,172 +1,97 @@
+// Package replicate generates video with the models that Replicate hosts.
 package replicate
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
-	"fmt"
-	"io"
+	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
 	"github.com/JiaCheng2004/Polaris/internal/apierror"
 	"github.com/JiaCheng2004/Polaris/internal/config"
+	"github.com/JiaCheng2004/Polaris/internal/provider/common/remotemedia"
+	"github.com/JiaCheng2004/Polaris/internal/provider/core"
 	"github.com/JiaCheng2004/Polaris/internal/transport"
 )
 
+const (
+	providerName = "Replicate"
+	providerSlug = "replicate"
+)
+
 type Client struct {
-	core         *transport.Client
-	baseURL      string
-	apiKey       string
-	httpClient   *http.Client
-	maxAttempts  int
-	initialDelay time.Duration
+	*transport.Client
+	auth  transport.AuthFunc
+	files remotemedia.Client // for output files, which other hosts serve
 }
 
 func NewClient(cfg config.ProviderConfig) *Client {
-	baseURL := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
-	if baseURL == "" {
-		baseURL = "https://api.replicate.com/v1"
-	}
-
-	timeout := cfg.Timeout
-	if timeout <= 0 {
-		timeout = 2 * time.Minute
-	}
-	maxAttempts := cfg.Retry.MaxAttempts
-	if maxAttempts <= 0 {
-		maxAttempts = 1
-	}
-	initialDelay := cfg.Retry.InitialDelay
-	if initialDelay <= 0 {
-		initialDelay = 200 * time.Millisecond
-	}
-
-	apiKey := strings.TrimSpace(cfg.APIKey)
-	core := transport.New(transport.Options{
-		BaseURL:      baseURL,
-		ProviderName: "Replicate",
-		ProviderSlug: "replicate",
-		Auth:         transport.BearerAuth(apiKey),
-		Timeout:      timeout,
-		Retry: transport.RetryPolicy{
-			MaxAttempts:       maxAttempts,
-			InitialDelay:      initialDelay,
-			RespectRetryAfter: true,
-		},
-	})
-
+	timeout := cmp.Or(max(cfg.Timeout, 0), 2*time.Minute)
+	auth := transport.BearerAuth(strings.TrimSpace(cfg.APIKey))
 	return &Client{
-		core:         core,
-		baseURL:      baseURL,
-		apiKey:       apiKey,
-		httpClient:   core.HTTPClient(),
-		maxAttempts:  maxAttempts,
-		initialDelay: initialDelay,
+		Client: transport.New(transport.Options{
+			BaseURL:         cmp.Or(strings.TrimSpace(cfg.BaseURL), "https://api.replicate.com/v1"),
+			ProviderName:    providerName,
+			ProviderSlug:    providerSlug,
+			Auth:            auth,
+			Timeout:         timeout,
+			Retry:           transport.RetryPolicy{MaxAttempts: cfg.Retry.MaxAttempts, InitialDelay: cfg.Retry.InitialDelay},
+			ErrorTranslator: translateError,
+		}),
+		auth:  auth,
+		files: transport.NewSSRFClient(config.FileSSRFConfig{}, timeout, validateFileURL),
 	}
 }
 
-func (c *Client) JSON(ctx context.Context, method string, path string, body any, out any) error {
-	resp, err := c.do(ctx, method, path, body, nil)
+// openFile requests an output file. Replicate documents that this takes the API
+// token, and validateFileURL makes sure that nobody else receives it.
+func (c *Client) openFile(ctx context.Context, location string) (*http.Response, error) {
+	invalid := apierror.NewError(http.StatusBadGateway, "provider_error", "provider_asset_url_invalid", "", "Replicate returned an invalid address for the output file.")
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, location, nil)
 	if err != nil {
-		return err
+		return nil, invalid
 	}
-	defer func() {
-		_ = resp.Body.Close()
-	}()
-
-	if resp.StatusCode >= http.StatusBadRequest {
-		return c.apiError(resp)
+	if err := c.auth(req, nil); err != nil {
+		return nil, err
 	}
-	if out == nil || resp.StatusCode == http.StatusNoContent {
-		_, _ = io.Copy(io.Discard, resp.Body)
-		return nil
-	}
-	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
-		return apierror.NewError(http.StatusBadGateway, "provider_error", "provider_invalid_response", "", "Replicate returned an invalid JSON response.")
-	}
-	return nil
-}
-
-// Download fetches a generated asset URL. It is a single-attempt GET (no retry)
-// on the shared transport client, preserving the previous behavior.
-func (c *Client) Download(ctx context.Context, rawURL string) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return nil, fmt.Errorf("build replicate download request: %w", err)
-	}
-	req.Header.Set("Authorization", "Bearer "+c.apiKey)
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, apierror.ProviderTransportError(err, "Replicate")
+	resp, err := c.files.Do(req)
+	switch {
+	case transport.IsUnsafeURL(err):
+		return nil, invalid
+	case err != nil:
+		return nil, apierror.ProviderTransportError(err, providerName)
 	}
 	return resp, nil
 }
 
-func (c *Client) do(ctx context.Context, method string, path string, body any, extraHeaders map[string]string) (*http.Response, error) {
-	var payload []byte
-	var err error
-	if body != nil {
-		payload, err = json.Marshal(body)
-		if err != nil {
-			return nil, fmt.Errorf("marshal replicate request: %w", err)
-		}
+// validateFileURL accepts the hosts that serve output files. The HTTP client has
+// already made sure that the scheme is https.
+func validateFileURL(location *url.URL) error {
+	host := strings.ToLower(strings.TrimSuffix(location.Hostname(), "."))
+	if host != "replicate.delivery" && !strings.HasSuffix(host, ".replicate.delivery") {
+		return errors.New("the host does not belong to Replicate")
 	}
-
-	headers := make(map[string]string, len(extraHeaders))
-	for key, value := range extraHeaders {
-		if strings.TrimSpace(key) == "" || strings.TrimSpace(value) == "" {
-			continue
-		}
-		headers[key] = value
+	if port := location.Port(); port != "" && port != "443" {
+		return errors.New("the port is not the one for HTTPS")
 	}
-
-	contentType := ""
-	if payload != nil {
-		contentType = "application/json"
-	}
-	return c.core.Do(ctx, transport.Request{
-		Method:      method,
-		Path:        path,
-		Body:        payload,
-		ContentType: contentType,
-		Accept:      "application/json",
-		Headers:     headers,
-	})
+	return nil
 }
 
-func (c *Client) apiError(resp *http.Response) error {
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 128*1024))
-
-	type replicateErrorEnvelope struct {
+func translateError(provider string, status int, _ http.Header, body []byte) *apierror.APIError {
+	var problem struct {
 		Detail string `json:"detail"`
 		Title  string `json:"title"`
 		Error  string `json:"error"`
-		Status int    `json:"status"`
 		Type   string `json:"type"`
 	}
-
-	var parsed replicateErrorEnvelope
-	_ = json.Unmarshal(body, &parsed)
-
-	message := strings.TrimSpace(parsed.Detail)
-	if message == "" {
-		message = strings.TrimSpace(parsed.Error)
-	}
-	if message == "" {
-		message = strings.TrimSpace(parsed.Title)
-	}
-	if message == "" {
-		message = strings.TrimSpace(string(body))
-	}
-	if message == "" {
-		message = "Replicate returned an error."
-	}
-
-	return apierror.ProviderAPIError("Replicate", resp.StatusCode, apierror.ProviderErrorDetails{
-		Message: message,
+	_ = json.Unmarshal(body, &problem)
+	return apierror.ProviderAPIError(provider, status, apierror.ProviderErrorDetails{
+		Message: core.FirstNonEmpty(problem.Detail, problem.Error, problem.Title),
 		Body:    string(body),
-		Type:    parsed.Type,
+		Type:    problem.Type,
 	})
 }

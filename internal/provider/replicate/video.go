@@ -2,8 +2,6 @@ package replicate
 
 import (
 	"context"
-	"errors"
-	"io"
 	"net/http"
 	"net/url"
 	"path"
@@ -12,32 +10,19 @@ import (
 
 	"github.com/JiaCheng2004/Polaris/internal/apierror"
 	"github.com/JiaCheng2004/Polaris/internal/modality"
+	"github.com/JiaCheng2004/Polaris/internal/provider/core"
+	"github.com/JiaCheng2004/Polaris/internal/provider/mediaresponse"
 )
 
+// Replicate deletes what a prediction produced after this time.
+const outputLifetime = time.Hour
+
+// VideoAdapter runs video jobs. A job is a prediction of an official model:
+// others can only be run by their version, which this adapter does not support.
 type VideoAdapter struct {
 	client *Client
 	model  string
-}
-
-type predictionCreateRequest struct {
-	Input map[string]any `json:"input"`
-}
-
-type predictionResponse struct {
-	ID          string `json:"id"`
-	Model       string `json:"model"`
-	Version     string `json:"version"`
-	Status      string `json:"status"`
-	Error       string `json:"error"`
-	CreatedAt   string `json:"created_at"`
-	StartedAt   string `json:"started_at"`
-	CompletedAt string `json:"completed_at"`
-	Output      any    `json:"output"`
-	URLs        struct {
-		Get    string `json:"get"`
-		Cancel string `json:"cancel"`
-		Stream string `json:"stream"`
-	} `json:"urls"`
+	schema inputSchema
 }
 
 func NewVideoAdapter(client *Client, model string) *VideoAdapter {
@@ -45,304 +30,174 @@ func NewVideoAdapter(client *Client, model string) *VideoAdapter {
 }
 
 func (a *VideoAdapter) Generate(ctx context.Context, req *modality.VideoRequest) (*modality.VideoJob, error) {
-	modelOwner, modelName, err := parseProviderModel(providerModelName(req.Model, a.model))
+	owner, name, valid := strings.Cut(core.ProviderModelName(req.Model, a.model), "/")
+	if !valid || owner == "" || name == "" || strings.Contains(name, "/") {
+		return nil, apierror.NewError(http.StatusBadGateway, "provider_error", "provider_misconfigured", "model", "The gateway's name for this model is not one that Replicate uses.")
+	}
+	modelPath := "/models/" + url.PathEscape(owner) + "/" + url.PathEscape(name)
+	declared, err := a.schema.load(ctx, a.client, modelPath)
 	if err != nil {
 		return nil, err
 	}
-
-	payload := predictionCreateRequest{
-		Input: buildPredictionInput(req),
-	}
-	var response predictionResponse
-	if err := a.client.JSON(ctx, http.MethodPost, "/models/"+url.PathEscape(modelOwner)+"/"+url.PathEscape(modelName)+"/predictions", payload, &response); err != nil {
+	input, err := buildInput(req, declared)
+	if err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(response.ID) == "" {
-		return nil, apierror.NewError(http.StatusBadGateway, "provider_error", "provider_invalid_response", "", "Replicate did not return a prediction id.")
+	var created prediction
+	if err := a.client.JSONValidate(ctx, http.MethodPost, modelPath+"/predictions", map[string]any{"input": input}, &created, func() error {
+		if created.ID == "" {
+			return apierror.InvalidResponse("Replicate did not return a prediction ID.")
+		}
+		return nil
+	}); err != nil {
+		return nil, err
 	}
-	return &modality.VideoJob{
-		JobID:  response.ID,
-		Status: normalizePredictionStatus(response.Status),
-		Model:  firstNonEmpty(req.Model, a.model),
-	}, nil
+	return &modality.VideoJob{JobID: created.ID, Status: created.status().Status, Model: core.FirstNonEmpty(req.Model, a.model)}, nil
 }
 
 func (a *VideoAdapter) GetStatus(ctx context.Context, jobID string) (*modality.VideoStatus, error) {
-	prediction, err := a.getPrediction(ctx, jobID)
+	current, err := a.exchange(ctx, http.MethodGet, jobID, "")
 	if err != nil {
 		return nil, err
 	}
-	status := normalizePredictionStatus(prediction.Status)
-	result := predictionToResult(prediction.Output)
-	videoErr := predictionToError(prediction)
-
-	completedAt := parseTimestamp(prediction.CompletedAt)
-	expiresAt := int64(0)
-	if completedAt > 0 {
-		expiresAt = completedAt + int64(time.Hour.Seconds())
-	}
-
-	return &modality.VideoStatus{
-		JobID:       prediction.ID,
-		Status:      status,
-		Result:      result,
-		Error:       videoErr,
-		CreatedAt:   parseTimestamp(prediction.CreatedAt),
-		CompletedAt: completedAt,
-		ExpiresAt:   expiresAt,
-	}, nil
+	return current.status(), nil
 }
 
 func (a *VideoAdapter) Cancel(ctx context.Context, jobID string) error {
-	resp, err := a.client.do(ctx, http.MethodPost, "/predictions/"+url.PathEscape(jobID)+"/cancel", nil, nil)
+	current, err := a.exchange(ctx, http.MethodPost, jobID, "/cancel")
 	if err != nil {
 		return err
 	}
-	defer func() {
-		_ = resp.Body.Close()
-	}()
-
-	switch resp.StatusCode {
-	case http.StatusOK, http.StatusAccepted, http.StatusNoContent:
-		_, _ = io.Copy(io.Discard, resp.Body)
-		return nil
-	case http.StatusNotFound:
-		return apierror.NewError(http.StatusNotFound, "invalid_request_error", "job_not_found", "id", "Video job was not found.")
-	case http.StatusConflict, http.StatusUnprocessableEntity:
-		return apierror.NewError(http.StatusConflict, "invalid_request_error", "job_immutable", "id", "Completed or failed video jobs cannot be cancelled.")
-	default:
-		return a.client.apiError(resp)
+	if current.Status == "succeeded" || current.Status == "failed" {
+		return apierror.NewError(http.StatusConflict, "conflict_error", "job_immutable", "id", "Completed or failed video jobs cannot be cancelled.")
 	}
+	return nil
 }
 
-func (a *VideoAdapter) Download(ctx context.Context, jobID string, status *modality.VideoStatus) (*modality.VideoAsset, error) {
-	videoURL := ""
-	if status != nil && status.Result != nil {
-		videoURL = strings.TrimSpace(status.Result.VideoURL)
-	}
-	if videoURL == "" {
-		prediction, err := a.getPrediction(ctx, jobID)
-		if err != nil {
-			return nil, err
-		}
-		result := predictionToResult(prediction.Output)
-		if result == nil {
-			return nil, apierror.NewError(http.StatusBadGateway, "provider_error", "provider_invalid_response", "", "Replicate returned no downloadable video URL.")
-		}
-		videoURL = strings.TrimSpace(result.VideoURL)
-	}
-	if videoURL == "" {
-		return nil, apierror.NewError(http.StatusBadGateway, "provider_error", "provider_invalid_response", "", "Replicate returned no downloadable video URL.")
-	}
-
-	resp, err := a.client.Download(ctx, videoURL)
+func (a *VideoAdapter) exchange(ctx context.Context, method, jobID, action string) (*prediction, error) {
+	resp, err := a.client.Send(ctx, method, "/predictions/"+url.PathEscape(jobID)+action, nil)
 	if err != nil {
 		return nil, err
 	}
-	defer func() {
+	if resp.StatusCode == http.StatusNotFound {
 		_ = resp.Body.Close()
-	}()
+		return nil, apierror.NewError(http.StatusNotFound, "invalid_request_error", "job_not_found", "id", "Video job was not found.")
+	}
+	current := new(prediction)
+	return current, a.client.ReadJSON(resp, mediaresponse.DefaultMetadataBytes, current, func() error {
+		if current.ID != jobID {
+			return apierror.InvalidResponse("Replicate returned another prediction than requested.")
+		}
+		return nil
+	})
+}
 
-	switch resp.StatusCode {
-	case http.StatusGone:
-		return nil, apierror.NewError(http.StatusGone, "invalid_request_error", "asset_expired", "id", "Video asset has expired.")
-	case http.StatusNotFound:
-		return nil, apierror.NewError(http.StatusGone, "invalid_request_error", "asset_expired", "id", "Video asset is no longer available.")
+func (a *VideoAdapter) Download(ctx context.Context, _ string, status *modality.VideoStatus) (*modality.VideoAsset, error) {
+	expired := apierror.NewError(http.StatusGone, "invalid_request_error", "asset_expired", "id", "Video asset has expired.")
+	if status == nil || status.Result == nil {
+		return nil, expired
+	}
+	resp, err := a.client.openFile(ctx, status.Result.VideoURL)
+	if err != nil {
+		return nil, err
 	}
 	if resp.StatusCode >= http.StatusBadRequest {
-		return nil, apierror.NewError(http.StatusBadGateway, "provider_error", "provider_download_failed", "", "Replicate video download failed.")
+		defer func() { _ = resp.Body.Close() }()
+		if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
+			return nil, expired
+		}
+		return nil, a.client.ResponseError(resp)
 	}
-
-	data, err := io.ReadAll(resp.Body)
+	video, err := mediaresponse.PrepareVideoStream(resp, modality.MaxVideoAssetBytes, providerName, status.Result.ContentType)
 	if err != nil {
-		return nil, apierror.NewError(http.StatusBadGateway, "provider_error", "provider_invalid_response", "", "Replicate returned an invalid video asset.")
-	}
-	contentType := strings.TrimSpace(resp.Header.Get("Content-Type"))
-	if contentType == "" {
-		contentType = "video/mp4"
-	}
-	return &modality.VideoAsset{Data: data, ContentType: contentType}, nil
-}
-
-func (a *VideoAdapter) getPrediction(ctx context.Context, jobID string) (*predictionResponse, error) {
-	var prediction predictionResponse
-	if err := a.client.JSON(ctx, http.MethodGet, "/predictions/"+url.PathEscape(jobID), nil, &prediction); err != nil {
-		var apiErr *apierror.APIError
-		if strings.Contains(strings.ToLower(err.Error()), "not found") {
-			return nil, apierror.NewError(http.StatusNotFound, "invalid_request_error", "job_not_found", "id", "Video job was not found.")
-		}
-		if errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound {
-			return nil, apierror.NewError(http.StatusNotFound, "invalid_request_error", "job_not_found", "id", "Video job was not found.")
-		}
 		return nil, err
 	}
-	return &prediction, nil
+	return &modality.VideoAsset{Body: video.Body, ContentLength: video.ContentLength, ContentType: video.ContentType}, nil
 }
 
-func buildPredictionInput(req *modality.VideoRequest) map[string]any {
-	input := map[string]any{
-		"prompt": req.Prompt,
-	}
-	if ref := firstNonEmpty(strings.TrimSpace(req.FirstFrame), firstReference(req.ReferenceImages)); ref != "" {
-		input["image"] = ref
-		input["first_frame_image"] = ref
-	}
-	if ref := strings.TrimSpace(req.LastFrame); ref != "" {
-		input["last_frame_image"] = ref
-	}
-	if req.Duration > 0 {
-		input["duration"] = req.Duration
-		input["duration_seconds"] = req.Duration
-	}
-	if strings.TrimSpace(req.AspectRatio) != "" {
-		input["aspect_ratio"] = req.AspectRatio
-	}
-	if strings.TrimSpace(req.Resolution) != "" {
-		input["resolution"] = req.Resolution
-	}
-	if req.WithAudio {
-		input["with_audio"] = true
-		input["generate_audio"] = true
-	}
-	return input
+type prediction struct {
+	ID          string    `json:"id"`
+	Status      string    `json:"status"`
+	Output      any       `json:"output"`
+	DataRemoved bool      `json:"data_removed"`
+	Error       any       `json:"error"`
+	CreatedAt   time.Time `json:"created_at"`
+	CompletedAt time.Time `json:"completed_at"`
 }
 
-func predictionToResult(output any) *modality.VideoResult {
-	videoURL := extractOutputURL(output)
-	if videoURL == "" {
-		return nil
+func (p *prediction) status() *modality.VideoStatus {
+	// A state that this code does not know may not be a final one.
+	status := &modality.VideoStatus{JobID: p.ID, Status: modality.VideoProcessing, CreatedAt: unix(p.CreatedAt), CompletedAt: unix(p.CompletedAt)}
+	fail := func(code, message string) *modality.VideoStatus {
+		status.Status = modality.VideoFailed
+		status.Error = &modality.VideoError{Type: "provider_error", Code: code, Message: message}
+		return status
 	}
-	return &modality.VideoResult{
-		VideoURL:    videoURL,
-		ContentType: guessVideoContentType(videoURL),
-	}
-}
-
-func predictionToError(prediction *predictionResponse) *modality.VideoError {
-	if prediction == nil {
-		return nil
-	}
-	status := strings.ToLower(strings.TrimSpace(prediction.Status))
-	switch status {
-	case "failed":
-		return &modality.VideoError{
-			Type:    "provider_error",
-			Code:    "video_generation_failed",
-			Message: firstNonEmpty(strings.TrimSpace(prediction.Error), "Replicate video generation failed."),
-		}
-	case "canceled":
-		return &modality.VideoError{
-			Type:    "provider_error",
-			Code:    "job_cancelled",
-			Message: "Replicate prediction was cancelled.",
-		}
-	default:
-		return nil
-	}
-}
-
-func normalizePredictionStatus(value string) string {
-	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "", "starting":
-		return "queued"
-	case "processing":
-		return "processing"
+	switch p.Status {
+	case "starting":
+		status.Status = modality.VideoQueued
 	case "succeeded":
-		return "completed"
-	case "failed", "canceled":
-		return "failed"
-	default:
-		return strings.ToLower(strings.TrimSpace(value))
+		location := fileURL(p.Output)
+		if location == "" && !p.DataRemoved {
+			return fail("video_generation_failed", "The model finished without a video.")
+		}
+		status.Status = modality.VideoCompleted
+		if location != "" {
+			status.Result = &modality.VideoResult{VideoURL: location, ContentType: mediaType(location)}
+		}
+		if !p.CompletedAt.IsZero() {
+			status.ExpiresAt = p.CompletedAt.Add(outputLifetime).Unix()
+		}
+	case "failed":
+		message, _ := p.Error.(string)
+		return fail("video_generation_failed", core.FirstNonEmpty(message, "The model failed to generate the video."))
+	case "aborted":
+		return fail("deadline_exceeded", "The job did not start in time.")
+	case "canceled":
+		status.Status = modality.VideoCanceled
 	}
+	return status
 }
 
-func parseProviderModel(value string) (string, string, error) {
-	trimmed := strings.Trim(strings.TrimSpace(value), "/")
-	parts := strings.Split(trimmed, "/")
-	if len(parts) != 2 || strings.TrimSpace(parts[0]) == "" || strings.TrimSpace(parts[1]) == "" {
-		return "", "", apierror.NewError(http.StatusBadRequest, "invalid_request_error", "invalid_model", "model", "Replicate models must use owner/model identifiers.")
-	}
-	return parts[0], parts[1], nil
-}
-
-func providerModelName(requestModel string, fallbackModel string) string {
-	if requestModel == "" {
-		requestModel = fallbackModel
-	}
-	if idx := strings.IndexByte(requestModel, '/'); idx >= 0 {
-		return requestModel[idx+1:]
-	}
-	return requestModel
-}
-
-func extractOutputURL(output any) string {
+// fileURL finds the address of the output file. Most models return just that,
+// some a list or an object.
+func fileURL(output any) string {
 	switch value := output.(type) {
 	case string:
-		return strings.TrimSpace(value)
+		if strings.HasPrefix(value, "https://") {
+			return value
+		}
 	case []any:
-		for _, item := range value {
-			if text, ok := item.(string); ok && strings.TrimSpace(text) != "" {
-				return strings.TrimSpace(text)
-			}
-			if nested, ok := item.(map[string]any); ok {
-				for _, key := range []string{"url", "video", "output"} {
-					if text, ok := nested[key].(string); ok && strings.TrimSpace(text) != "" {
-						return strings.TrimSpace(text)
-					}
-				}
+		for _, element := range value {
+			if location := fileURL(element); location != "" {
+				return location
 			}
 		}
 	case map[string]any:
-		for _, key := range []string{"video", "url", "output"} {
-			if text, ok := value[key].(string); ok && strings.TrimSpace(text) != "" {
-				return strings.TrimSpace(text)
+		for _, name := range []string{"video", "url", "output"} {
+			if location := fileURL(value[name]); location != "" {
+				return location
 			}
 		}
 	}
 	return ""
 }
 
-func firstReference(values []string) string {
-	for _, value := range values {
-		trimmed := strings.TrimSpace(value)
-		if trimmed != "" {
-			return trimmed
+func mediaType(location string) string {
+	if parsed, err := url.Parse(location); err == nil {
+		switch strings.ToLower(path.Ext(parsed.Path)) {
+		case ".webm":
+			return "video/webm"
+		case ".mov":
+			return "video/quicktime"
 		}
 	}
-	return ""
+	return "video/mp4"
 }
 
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if strings.TrimSpace(value) != "" {
-			return strings.TrimSpace(value)
-		}
-	}
-	return ""
-}
-
-func parseTimestamp(value string) int64 {
-	trimmed := strings.TrimSpace(value)
-	if trimmed == "" {
+func unix(moment time.Time) int64 {
+	if moment.IsZero() {
 		return 0
 	}
-	parsed, err := time.Parse(time.RFC3339Nano, trimmed)
-	if err != nil {
-		return 0
-	}
-	return parsed.Unix()
-}
-
-func guessVideoContentType(raw string) string {
-	if parsed, err := url.Parse(raw); err == nil {
-		raw = parsed.Path
-	}
-	switch strings.ToLower(path.Ext(raw)) {
-	case ".webm":
-		return "video/webm"
-	case ".mov":
-		return "video/quicktime"
-	default:
-		return "video/mp4"
-	}
+	return moment.Unix()
 }

@@ -1,0 +1,15 @@
+version: 1
+models:
+  groq/openai/gpt-oss-120b:
+    source: https://console.groq.com/docs/model/openai/gpt-oss-120b
+    effective_from: 2026-12-23
+    pricing: { input_per_mtok: 0.33, output_per_mtok: 0.71, output_reasoning_per_mtok: 0.71, cache_read_per_mtok: 0.17 }
+    tiers:
+      batch: { multiplier: 0.5, cache_read_per_mtok: 0.165 } # no further discount for cached input
+
+  groq/openai/gpt-oss-20b:
+    source: https://console.groq.com/docs/model/openai/gpt-oss-20b
+    effective_from: 2026-12-23
+    pricing: { input_per_mtok: 0.17, output_per_mtok: 0.36, output_reasoning_per_mtok: 0.36, cache_read_per_mtok: 0.09 }
+    tiers:
+      batch: { multiplier: 0.5, cache_read_per_mtok: 0.085 } # no further discount for cached input

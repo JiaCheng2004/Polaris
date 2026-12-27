@@ -1,69 +1,43 @@
 version: 1
 models:
-  xai/grok-4:
-    mode: chat
-    currency: USD
-    context_window: 256000
-    source: https://docs.x.ai/docs/models
-    effective_from: 2026-04-01
-    pricing: { input_per_mtok: 3.00, output_per_mtok: 15.00, cache_read_per_mtok: 0.75 }
-
-  xai/grok-3:
-    mode: chat
-    currency: USD
-    context_window: 131000
-    source: https://docs.x.ai/docs/models
-    effective_from: 2026-04-01
-    pricing: { input_per_mtok: 3.00, output_per_mtok: 15.00, cache_read_per_mtok: 0.75 }
-    deprecation: { replacement: xai/grok-4 }
-
-  xai/grok-3-mini:
-    mode: chat
-    currency: USD
-    context_window: 131000
-    source: https://docs.x.ai/docs/models
-    effective_from: 2026-04-01
-    pricing: { input_per_mtok: 0.30, output_per_mtok: 0.50, cache_read_per_mtok: 0.075 }
-
-  xai/grok-2:
-    mode: chat
-    currency: USD
-    context_window: 131000
-    source: https://docs.x.ai/docs/models
-    effective_from: 2026-04-01
-    pricing: { input_per_mtok: 2.00, output_per_mtok: 10.00 }
-    deprecation: { replacement: xai/grok-4 }
-
-  xai/grok-4-fast-reasoning:
-    mode: chat
-    currency: USD
-    context_window: 256000
-    source: https://docs.x.ai/docs/models
-    effective_from: 2026-04-01
+  xai/grok-4.7:
+    source: https://docs.grok.com/developers/models/grok-4.7
+    effective_from: 2026-12-23
+    notes: Prompts of 200,000 input tokens and more pay the higher rates for the whole request. The US endpoint adds 10%.
     tiered_pricing:
-      - id: lte_128k
-        range: [0, 128000]
-        input_per_mtok: 0.20
-        output_per_mtok: 0.50
-        output_reasoning_per_mtok: 0.50
-      - id: gt_128k
-        range: [128000, 256000]
-        input_per_mtok: 0.40
-        output_per_mtok: 1.00
-        output_reasoning_per_mtok: 1.00
+      - id: lt_200k
+        range: [0, 199999]
+        input_per_mtok: 2.00
+        output_per_mtok: 6.00
+        output_reasoning_per_mtok: 6.00
+        cache_read_per_mtok: 0.50
+      - id: gte_200k
+        range: [199999, 0]
+        input_per_mtok: 4.00
+        output_per_mtok: 12.00
+        output_reasoning_per_mtok: 12.00
+        cache_read_per_mtok: 1.00
+    tiers:
+      batch: { multiplier: 0.8 }
+      priority: { multiplier: 2.0 }
 
-  xai/grok-4.1-fast:
-    mode: chat
-    currency: USD
-    context_window: 256000
-    source: https://docs.x.ai/docs/models
-    effective_from: 2026-04-01
-    pricing: { input_per_mtok: 0.20, output_per_mtok: 0.50, output_reasoning_per_mtok: 0.50 }
-
-  xai/grok-4-1-fast-reasoning:
-    mode: chat
-    currency: USD
-    context_window: 2000000
-    source: https://docs.x.ai/docs/models
-    effective_from: 2026-04-01
-    pricing: { input_per_mtok: 0.20, output_per_mtok: 0.50, output_reasoning_per_mtok: 0.50 }
+  xai/grok-4.3:
+    source: https://docs.grok.com/developers/models/grok-4.3
+    effective_from: 2026-12-23
+    notes: Prompts of 200,000 input tokens and more pay the higher rates for the whole request.
+    tiered_pricing:
+      - id: lt_200k
+        range: [0, 199999]
+        input_per_mtok: 1.25
+        output_per_mtok: 2.50
+        output_reasoning_per_mtok: 2.50
+        cache_read_per_mtok: 0.20
+      - id: gte_200k
+        range: [199999, 0]
+        input_per_mtok: 2.50
+        output_per_mtok: 5.00
+        output_reasoning_per_mtok: 5.00
+        cache_read_per_mtok: 0.40
+    tiers:
+      batch: { multiplier: 0.8 }
+      priority: { multiplier: 2.0 }

@@ -5,35 +5,25 @@ import (
 	"strings"
 	"sync"
 
-	pricingpkg "github.com/JiaCheng2004/Polaris/internal/pricing"
+	"github.com/JiaCheng2004/Polaris/internal/pricing"
 	"github.com/gin-gonic/gin"
 )
 
-var missingPricingLogged sync.Map
-
-func EstimateCostUSD(model string, promptTokens int, completionTokens int) float64 {
-	result := pricingpkg.DefaultEstimator().Estimate(pricingpkg.EstimateRequest{
-		Model:        model,
-		InputTokens:  promptTokens,
-		OutputTokens: completionTokens,
-	})
-	return result.TotalUSD
+// estimateCost returns what a request costs at the prices of its snapshot. Metrics
+// and usage records show it. An answer from a cache of the gateway costs nothing.
+func estimateCost(c *gin.Context, outcome RequestOutcome) pricing.EstimateResult {
+	if strings.HasPrefix(outcome.CacheStatus, "hit") {
+		return pricing.EstimateResult{Source: pricing.SourceCacheHit}
+	}
+	snapshot, ok := GetRuntimeSnapshot(c)
+	if outcome.Model == "" || !ok || snapshot == nil || snapshot.Pricing == nil {
+		return pricing.EstimateResult{}
+	}
+	return snapshot.Pricing.Estimate(billableUsage(outcome))
 }
 
-func estimateOutcomeCost(c *gin.Context, outcome RequestOutcome, logger *slog.Logger) pricingpkg.EstimateResult {
-	estimator := pricingpkg.DefaultEstimator()
-	if snapshot, ok := GetRuntimeSnapshot(c); ok && snapshot != nil && snapshot.Pricing != nil {
-		estimator = snapshot.Pricing
-	}
-	result := estimator.Estimate(pricingRequestFromOutcome(outcome))
-	if result.Source == pricingpkg.SourceMissing {
-		logMissingPricingOnce(logger, outcome.Model)
-	}
-	return result
-}
-
-func pricingRequestFromOutcome(outcome RequestOutcome) pricingpkg.EstimateRequest {
-	return pricingpkg.EstimateRequest{
+func billableUsage(outcome RequestOutcome) pricing.EstimateRequest {
+	return pricing.EstimateRequest{
 		Model:              outcome.Model,
 		Tier:               outcome.Tier,
 		Deployment:         outcome.Deployment,
@@ -45,24 +35,29 @@ func pricingRequestFromOutcome(outcome RequestOutcome) pricingpkg.EstimateReques
 		ReasoningTokens:    outcome.ReasoningTokens,
 		InputImageTokens:   outcome.InputImageTokens,
 		OutputImageTokens:  outcome.OutputImageTokens,
-		AudioSeconds:       outcome.AudioSeconds,
-		VideoSeconds:       outcome.VideoSeconds,
-		Characters:         outcome.Characters,
 		Images:             outcome.Images,
-		UnitCounts:         outcome.UnitCounts,
+		InputAudioTokens:   outcome.InputAudioTokens,
+		CachedAudioTokens:  outcome.CachedAudioTokens,
+		OutputAudioTokens:  outcome.OutputAudioTokens,
+		AudioSeconds:       outcome.AudioSeconds,
+		OutputAudioSeconds: outcome.OutputAudioSeconds,
+		Characters:         outcome.Characters,
+		VideoSeconds:       outcome.VideoSeconds,
+		VideoResolution:    outcome.VideoResolution,
+		VideoWithAudio:     outcome.VideoWithAudio,
 	}
 }
 
-func logMissingPricingOnce(logger *slog.Logger, model string) {
-	model = strings.TrimSpace(model)
-	if model == "" {
+var reportedPrices sync.Map // by model: its unknown prices are in the log
+
+// reportUnknownPrice warns the operator once per model that records of its cost are
+// too low.
+func reportUnknownPrice(logger *slog.Logger, model string, cost pricing.EstimateResult) {
+	if cost.Source != pricing.SourceMissing && cost.Source != pricing.SourcePartial {
 		return
 	}
-	if logger == nil {
-		logger = slog.Default()
-	}
-	if _, loaded := missingPricingLogged.LoadOrStore(model, struct{}{}); loaded {
+	if _, reported := reportedPrices.LoadOrStore(model, true); reported {
 		return
 	}
-	logger.Warn("missing pricing entry; estimated cost defaults to zero", "model", model)
+	logger.Warn("the price table does not say what a model costs; records of its cost are too low", "model", model, "unpriced", cost.Unpriced)
 }

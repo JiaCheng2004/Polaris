@@ -1,0 +1,32 @@
+version: 1
+models:
+  mistral/mistral-large-4-0:
+    source: https://docs.mistral.ai/models/mistral-large-4-0
+    effective_from: 2026-12-23
+    pricing: { input_per_mtok: 0.70, output_per_mtok: 2.10, output_reasoning_per_mtok: 2.10, cache_read_per_mtok: 0.07 }
+    tiers:
+      batch: { multiplier: 0.5 }
+
+  mistral/mistral-small-2603:
+    source: https://docs.mistral.ai/models/mistral-small-4-0-26-03
+    effective_from: 2026-12-23
+    notes: The page lists no rate for cached input. Mistral's caching guide says 10% of the input rate.
+    pricing: { input_per_mtok: 0.15, output_per_mtok: 0.60, output_reasoning_per_mtok: 0.60, cache_read_per_mtok: 0.015 }
+    tiers:
+      batch: { multiplier: 0.5 }
+
+  mistral/ministral-14b-2512:
+    source: https://docs.mistral.ai/models/ministral-3-14b-25-12
+    effective_from: 2026-12-23
+    notes: The page lists no rate for cached input. Mistral's caching guide says 10% of the input rate.
+    pricing: { input_per_mtok: 0.20, output_per_mtok: 0.20, cache_read_per_mtok: 0.02 }
+    tiers:
+      batch: { multiplier: 0.5 }
+
+  mistral/ministral-8b-2512:
+    source: https://docs.mistral.ai/models/ministral-3-8b-25-12
+    effective_from: 2026-12-23
+    notes: The page lists no rate for cached input. Mistral's caching guide says 10% of the input rate.
+    pricing: { input_per_mtok: 0.15, output_per_mtok: 0.15, cache_read_per_mtok: 0.015 }
+    tiers:
+      batch: { multiplier: 0.5 }

@@ -1,0 +1,61 @@
+{
+  "format_version": 1,
+  "manifest": {
+    "provider_id": "openai",
+    "distribution_tier": "core",
+    "adapter_revision": "unverified-pre1",
+    "surfaces": [
+      {
+        "name": "responses_chat",
+        "upstream_revision": "unverified",
+        "stability": "preview",
+        "operations": [
+          {"key":"interactions.text.unary","models":{"family":"openai-chat-models"},"features":[{"feature":"text","mode":"native"}],"certification":{"status":"quarantined"}},
+          {"key":"interactions.text.stream","models":{"family":"openai-chat-models"},"features":[{"feature":"text","mode":"native"},{"feature":"streaming","mode":"native"}],"certification":{"status":"quarantined"}}
+        ]
+      },
+      {
+        "name": "embeddings",
+        "upstream_revision": "unverified",
+        "stability": "preview",
+        "operations": [
+          {"key":"embeddings.create","models":{"family":"openai-embedding-models"},"features":[{"feature":"embedding","mode":"native"}],"certification":{"status":"quarantined"}}
+        ]
+      },
+      {
+        "name": "images",
+        "upstream_revision": "unverified",
+        "stability": "preview",
+        "operations": [
+          {"key":"images.generate","models":{"family":"openai-image-models"},"features":[{"feature":"text_to_image","mode":"native"}],"certification":{"status":"quarantined"}},
+          {"key":"images.edit","models":{"family":"openai-image-models"},"features":[{"feature":"image_guidance","mode":"native"}],"certification":{"status":"quarantined"}}
+        ]
+      },
+      {
+        "name": "audio",
+        "upstream_revision": "unverified",
+        "stability": "preview",
+        "operations": [
+          {"key":"audio.speech","models":{"family":"openai-tts-models"},"features":[{"feature":"text_to_speech","mode":"native"}],"certification":{"status":"quarantined"}},
+          {"key":"audio.transcription","models":{"family":"openai-stt-models"},"features":[{"feature":"speech_to_text","mode":"native"}],"certification":{"status":"quarantined"}}
+        ]
+      },
+      {
+        "name": "realtime",
+        "upstream_revision": "unverified",
+        "stability": "preview",
+        "operations": [
+          {"key":"realtime.session","models":{"family":"openai-realtime-models"},"features":[{"feature":"full_duplex_audio","mode":"native"}],"certification":{"status":"quarantined"}}
+        ]
+      },
+      {
+        "name": "files",
+        "upstream_revision": "unverified",
+        "stability": "preview",
+        "operations": [
+          {"key":"files.materialize","models":{"family":"openai-file-capable-models"},"features":[{"feature":"provider_file","mode":"native"}],"certification":{"status":"quarantined"}}
+        ]
+      }
+    ]
+  }
+}

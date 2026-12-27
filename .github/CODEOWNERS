@@ -2,11 +2,35 @@
 * @JiaCheng2004
 
 # Architecture-owned areas (interface changes require review).
-/internal/modality/ @JiaCheng2004
+/internal/protocol/ @JiaCheng2004
 /internal/gateway/middleware/ @JiaCheng2004
+/internal/durable/ @JiaCheng2004
 /internal/store/ @JiaCheng2004
 
 # Public contract surfaces.
 /spec/openapi/ @JiaCheng2004
+/spec/asyncapi/ @JiaCheng2004
+/schema/ @JiaCheng2004
 /docs/API_REFERENCE.md @JiaCheng2004
 /pkg/client/ @JiaCheng2004
+/sdk/typescript/ @JiaCheng2004
+
+# Release, security, and supply-chain policy.
+/.github/CODEOWNERS @JiaCheng2004
+/.github/workflows/ @JiaCheng2004
+/.goreleaser.yaml @JiaCheng2004
+/.syft.yaml @JiaCheng2004
+/.gitleaks.toml @JiaCheng2004
+/.gitleaksignore @JiaCheng2004
+/Makefile @JiaCheng2004
+/requirements-*.in @JiaCheng2004
+/requirements-*.txt @JiaCheng2004
+/tools/contracts/ @JiaCheng2004
+/deployments/Dockerfile* @JiaCheng2004
+/web/console/Dockerfile @JiaCheng2004
+/REUSE.toml @JiaCheng2004
+/LICENSE @JiaCheng2004
+/LICENSES/ @JiaCheng2004
+/NOTICE @JiaCheng2004
+/config/provider-manifests/ @JiaCheng2004
+/scripts/ @JiaCheng2004

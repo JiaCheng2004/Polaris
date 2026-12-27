@@ -2,185 +2,89 @@ name: CI
 
 on:
   push:
-    branches:
-      - main
+    branches: [main]
   pull_request:
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  lint:
+  # Every check is a target of the Makefile, so it runs on a developer's computer as well.
+  check:
+    name: ${{ matrix.name }}
     runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Static policy
+            targets: toolchain-check tidy-check requirements-check workflow-check release-config-check lint doc-check
+          - name: Security analysis
+            targets: secret-check vulnerability-check
+          - name: Race tests and coverage
+            targets: coverage
+          - name: Durable service integration
+            targets: integration
+          - name: Contracts and generated SDK
+            targets: contracts examples-check
+          - name: License and distribution compliance
+            targets: reuse-check license-check release-repro-check
+          - name: TypeScript SDK package
+            targets: sdk-ts
+          - name: Administrative console
+            targets: web-console build-console
+          - name: Compose stacks
+            targets: stack-check production-smoke
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0 # required by golangci-lint new-from-merge-base
-
-      - uses: actions/setup-go@v5
+          fetch-depth: 0 # for the secret scan, which reads the complete history
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.26.4"
+          go-version-file: go.mod
+          # All jobs would share one cache, and the first to end fills it. Only the longest does.
+          cache: ${{ matrix.targets == 'coverage' }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .tool-versions
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: .tool-versions
+      - run: make ${{ matrix.targets }}
 
-      - name: gofmt
-        run: test -z "$(gofmt -l .)"
-
-      - name: golangci-lint
-        run: make lint
-
-      - name: SDK doc coverage (revive exported, pkg/client)
-        run: make doc-check
-
-      - name: OpenAPI quality (vacuum)
-        run: make openapi-lint
-
-      - name: Config-key doc completeness
-        run: make docs-config-check
-
-      - name: gosec
-        run: make security-check
-
-      - name: govulncheck
-        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
-
-  test:
+  images:
+    name: Container images
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:17-alpine
-        env:
-          POSTGRES_USER: polaris
-          POSTGRES_PASSWORD: polaris
-          POSTGRES_DB: polaris
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U polaris"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-      redis:
-        image: redis:7-alpine
-        ports:
-          - 6379:6379
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-    env:
-      POLARIS_TEST_POSTGRES_DSN: postgres://polaris:polaris@localhost:5432/polaris?sslmode=disable
-      POLARIS_TEST_REDIS_URL: redis://localhost:6379/0
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          go-version: "1.26.4"
-
-      - name: Unit + integration tests (race, coverage)
-        run: go test -race -covermode=atomic -coverprofile=coverage.out ./...
-
-      - name: Coverage summary
-        run: go tool cover -func=coverage.out | tail -1
-
-      - name: Upload coverage
-        uses: actions/upload-artifact@v4
+          persist-credentials: false
+      - run: make docker-smoke
+      - name: Scan the gateway
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
-          name: coverage
-          path: coverage.out
-
-  build:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-go@v5
+          image-ref: polaris:dev
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+      - name: Scan the gateway with console
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
-          go-version: "1.26.4"
-
-      - name: Build binary
-        run: go build ./cmd/polaris
-
-      - name: Build Docker image
-        run: docker build -f deployments/Dockerfile -t polaris:ci .
-
-      - name: Quickstart smoke (container starts + serves /health)
-        run: |
-          docker run -d --name polaris-ci -p 8080:8080 polaris:ci
-          for i in $(seq 1 30); do
-            if curl -fsS http://localhost:8080/health >/dev/null 2>&1; then
-              echo "container healthy"; docker rm -f polaris-ci; exit 0
-            fi
-            sleep 1
-          done
-          echo "container did not become healthy within 30s"; docker logs polaris-ci; docker rm -f polaris-ci; exit 1
-
-  compliance:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v5
+          image-ref: polaris:dev-console
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+      - name: Scan the console
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
-          python-version: "3.12"
-
-      - name: REUSE lint (SPDX/licensing compliance)
-        run: pipx run reuse lint
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version: "1.26.4"
-
-      - name: Dependency license compatibility
-        run: make license-check
-
-  sdk-typescript:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: sdk/typescript
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: sdk/typescript/package-lock.json
-      - run: npm ci
-      - run: npm run typecheck
-      - run: npm test
-      - run: npm run build
-      - run: npm publish --dry-run
-
-  web-console:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: web/console
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: web/console/package-lock.json
-      - run: npm ci
-      - run: npm run typecheck
-      - run: npm test
-      - run: npm run build
-
-  console-embed:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version: "1.26.4"
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: web/console/package-lock.json
-      # Exercises the tag-gated embed path end to end (console build → embed → -tags console).
-      - run: make build-console
-      - run: ./bin/polaris --version
+          image-ref: polaris-console:dev
+          severity: HIGH,CRITICAL
+          ignore-unfixed: "true" # the image takes every correction that Alpine Linux has
+          exit-code: "1"

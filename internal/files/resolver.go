@@ -1,14 +1,13 @@
-// Package files resolves Polaris file references into a form a provider can
-// consume (provider handle, URL, or inline bytes), materializing files into
-// provider Files APIs on demand. It is gateway-level orchestration -- it owns
-// the store lookups, the blob-store client lifecycle (one per snapshot), and the
-// per-file materialization locks -- so it lives above the provider layer.
+// Package files turns the file references of a request into what the target
+// provider accepts, and deletes what the gateway has stored outside the
+// database.
 package files
 
 import (
-	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -19,325 +18,144 @@ import (
 	"github.com/JiaCheng2004/Polaris/internal/config"
 	"github.com/JiaCheng2004/Polaris/internal/modality"
 	"github.com/JiaCheng2004/Polaris/internal/store"
-	"github.com/JiaCheng2004/Polaris/internal/store/blob"
 )
 
 type AdapterRegistry interface {
 	GetFilesAdapter(providerName string) (modality.FilesAdapter, error)
+	FileHandleNamespaces(providerName, modelID, operation string, purpose modality.FilePurpose) ([]string, error)
+	FileCleanupScopes(providerName string) ([]string, error)
 }
 
-type ResolvedKind string
-
-const (
-	ResolvedProviderRef ResolvedKind = "provider_ref"
-	ResolvedInline      ResolvedKind = "inline"
-	ResolvedURL         ResolvedKind = "url"
-)
-
-type ResolvedFile struct {
-	Kind       ResolvedKind
-	ProviderID string
-	URL        string
-	Bytes      []byte
-	B64        string
-	MimeType   string
-	Filename   string
-	Purpose    modality.FilePurpose
-	PolarisID  string
-	Citations  *bool
+// ResolverStore is what the Resolver needs from the file store. It can read the
+// files of a given project and maintain their provider handles, nothing else.
+type ResolverStore interface {
+	GetFileForProject(ctx context.Context, polarisID, projectID string) (*store.File, error)
+	GetFileMetadataForProject(ctx context.Context, polarisID, projectID string) (*store.File, error)
+	ListFileProviderHandles(ctx context.Context, polarisID string) ([]store.FileProviderHandle, error)
+	ClaimFileProviderMaterialization(ctx context.Context, claim store.FileProviderMaterializationClaim, now time.Time) error
+	RenewFileProviderMaterialization(ctx context.Context, claimID, polarisID, namespace string, leaseExpiresAt time.Time) error
+	ReleaseFileProviderMaterialization(ctx context.Context, claimID, polarisID, namespace string) error
+	CommitFileProviderMaterialization(ctx context.Context, claimID string, handle store.FileProviderHandle, completedAt time.Time) (store.FileProviderMaterializationResult, error)
+	AbandonFileProviderMaterialization(ctx context.Context, claimID string, handle store.FileProviderHandle, abandonedAt time.Time) error
 }
+
+// IDPrefix starts the ID of every file that was uploaded to Polaris.
+const IDPrefix = "pl_file_"
+
+const fileMaterializeOperation = "file_materialize"
 
 type Resolver struct {
-	Store    store.Store
+	Store    ResolverStore
 	Registry AdapterRegistry
 	Config   config.FilesConfig
+	// BeforeMaterialize runs before a file is sent to a provider. Its error stops
+	// the upload.
+	BeforeMaterialize func() error
 }
 
-func (r Resolver) Resolve(ctx context.Context, source modality.FileSource, projectID string, providerName string) (*ResolvedFile, error) {
-	switch source.Kind {
-	case modality.FileSourceInline:
-		return r.resolveInlineSource(source), nil
-	case modality.FileSourceURL:
-		return &ResolvedFile{Kind: ResolvedURL, URL: strings.TrimSpace(source.URL), MimeType: source.MimeType, Filename: source.Filename}, nil
-	case modality.FileSourceProviderRef:
-		return &ResolvedFile{Kind: ResolvedProviderRef, ProviderID: strings.TrimSpace(source.ProviderID), MimeType: source.MimeType, Filename: source.Filename}, nil
-	case modality.FileSourcePolarisRef:
-		return r.resolvePolarisRef(ctx, source, projectID, providerName)
-	default:
-		return nil, apierror.NewError(http.StatusBadRequest, "invalid_request_error", "invalid_file_source", "messages.content.file", "Unsupported file source.")
+// Resolve returns an attachment of a request as a provider gets it. A stored file
+// becomes the ID of the copy that the provider has, or inline data if it takes no
+// uploads. A URL and inline data stay what they are.
+func (r Resolver) Resolve(ctx context.Context, attachment *modality.FilePart, projectID, providerName, modelID string) (*modality.FilePart, error) {
+	resolved := *attachment
+	resolved.URL, resolved.Data = strings.TrimSpace(attachment.URL), strings.TrimSpace(attachment.Data)
+	fileID := strings.TrimSpace(attachment.FileID)
+	if fileID == "" {
+		return &resolved, nil
 	}
+	// Projects share the accounts at the providers, so an ID that a provider issued
+	// could belong to a file of another project.
+	if !strings.HasPrefix(fileID, IDPrefix) {
+		return nil, apierror.InvalidRequest("invalid_file_id", "file_id", "Field 'file_id' must name a file that was uploaded to Polaris.")
+	}
+	stored, err := r.resolveStored(ctx, fileID, projectID, providerName, modelID)
+	if err != nil {
+		return nil, err
+	}
+	stored.Citations = attachment.Citations
+	return stored, nil
 }
 
-func (r Resolver) resolveInlineSource(source modality.FileSource) *ResolvedFile {
-	data := append([]byte(nil), source.InlineBytes...)
-	b64 := strings.TrimSpace(source.InlineB64)
-	if len(data) == 0 && b64 != "" {
-		if decoded, err := base64.StdEncoding.DecodeString(b64); err == nil {
-			data = decoded
-		}
-	}
-	if b64 == "" && len(data) > 0 {
-		b64 = base64.StdEncoding.EncodeToString(data)
-	}
-	return &ResolvedFile{
-		Kind:     ResolvedInline,
-		Bytes:    data,
-		B64:      b64,
-		MimeType: source.MimeType,
-		Filename: source.Filename,
-	}
-}
-
-func (r Resolver) resolvePolarisRef(ctx context.Context, source modality.FileSource, projectID string, providerName string) (*ResolvedFile, error) {
+func (r Resolver) resolveStored(ctx context.Context, polarisID, projectID, providerName, modelID string) (*modality.FilePart, error) {
 	if r.Store == nil {
-		return nil, apierror.NewError(http.StatusServiceUnavailable, "provider_error", "store_unavailable", "file_id", "File store is unavailable.")
+		return nil, apierror.StoreUnavailable(errors.New("no file store is configured"))
 	}
-	file, err := r.Store.GetFileForProject(ctx, source.PolarisID, projectID)
+	file, err := r.Store.GetFileMetadataForProject(ctx, polarisID, projectID)
 	if err != nil {
 		return nil, fileStoreError(err)
 	}
-	if file.ExpiresAt != nil && time.Now().After(*file.ExpiresAt) {
+	if file.ExpiresAt != nil && !time.Now().Before(*file.ExpiresAt) {
 		return nil, apierror.NewError(http.StatusGone, "invalid_request_error", "file_expired", "file_id", "File has expired.")
 	}
-
-	if preferVisionTransport(providerName, file.MimeType) {
-		if file.OriginURL != "" && acceptsURL(file.MimeType) {
-			return &ResolvedFile{
-				Kind:      ResolvedURL,
-				URL:       file.OriginURL,
-				MimeType:  file.MimeType,
-				Filename:  file.OriginalFilename,
-				Purpose:   file.Purpose,
-				PolarisID: file.PolarisID,
-			}, nil
-		}
-		inlineMax := config.EffectiveInlineFileBytes(r.Config.Materialize.InlineFallbackMax)
-		if inlineMax > 0 && file.Size <= inlineMax {
-			data, err := r.ReadFileBytes(ctx, file)
-			if err != nil {
-				return nil, err
-			}
-			return &ResolvedFile{
-				Kind:      ResolvedInline,
-				Bytes:     data,
-				B64:       base64.StdEncoding.EncodeToString(data),
-				MimeType:  file.MimeType,
-				Filename:  file.OriginalFilename,
-				Purpose:   file.Purpose,
-				PolarisID: file.PolarisID,
-			}, nil
-		}
-		return nil, apierror.NewError(http.StatusBadRequest, "capability_not_supported", "provider_lacks_files_api", "file_id", "Selected provider requires URL or inline bytes for image file references.")
-	}
-
-	if handle, ok, err := r.Store.GetFileProviderHandle(ctx, file.PolarisID, providerName); err != nil {
-		return nil, err
-	} else if ok && !providerHandleExpired(handle) {
-		return fileHandleResolution(file, handle), nil
-	}
-
-	if r.Registry != nil {
+	if r.Registry != nil && !preferVisionTransport(providerName, file.MimeType) {
 		if adapter, err := r.Registry.GetFilesAdapter(providerName); err == nil && adapter != nil {
-			return r.materialize(ctx, adapter, providerName, file)
+			return r.resolveAtProvider(ctx, adapter, file, providerName, modelID)
 		}
 	}
-
-	if file.OriginURL != "" && acceptsURL(file.MimeType) {
-		return &ResolvedFile{
-			Kind:      ResolvedURL,
-			URL:       file.OriginURL,
-			MimeType:  file.MimeType,
-			Filename:  file.OriginalFilename,
-			Purpose:   file.Purpose,
-			PolarisID: file.PolarisID,
-		}, nil
-	}
-
-	inlineMax := config.EffectiveInlineFileBytes(r.Config.Materialize.InlineFallbackMax)
-	if inlineMax > 0 && file.Size <= inlineMax {
-		data, err := r.ReadFileBytes(ctx, file)
-		if err != nil {
-			return nil, err
-		}
-		return &ResolvedFile{
-			Kind:      ResolvedInline,
-			Bytes:     data,
-			B64:       base64.StdEncoding.EncodeToString(data),
-			MimeType:  file.MimeType,
-			Filename:  file.OriginalFilename,
-			Purpose:   file.Purpose,
-			PolarisID: file.PolarisID,
-		}, nil
-	}
-
-	return nil, apierror.NewError(http.StatusBadRequest, "capability_not_supported", "provider_lacks_files_api", "file_id", "Selected provider cannot accept this file reference.")
+	return r.resolveInline(ctx, file)
 }
 
-func (r Resolver) materialize(ctx context.Context, adapter modality.FilesAdapter, providerName string, file *store.File) (*ResolvedFile, error) {
-	release := materializeLocks.acquire(file.PolarisID + "\x00" + providerName)
-	defer release()
-
-	if handle, ok, err := r.Store.GetFileProviderHandle(ctx, file.PolarisID, providerName); err != nil {
-		return nil, err
-	} else if ok && !providerHandleExpired(handle) {
-		return fileHandleResolution(file, handle), nil
+func (r Resolver) resolveInline(ctx context.Context, file *store.File) (*modality.FilePart, error) {
+	if file.Size > r.Config.Materialize.InlineFallbackMax {
+		return nil, apierror.NewError(http.StatusBadRequest, "capability_not_supported", "provider_lacks_files_api", "file_id", "The selected provider accepts this file only as inline data, and the file is too large for that.")
 	}
-
-	data, err := r.ReadFileBytes(ctx, file)
+	content, err := Open(ctx, r.Store, r.Config, file)
 	if err != nil {
 		return nil, err
 	}
-	handle, err := adapter.Materialize(ctx, &modality.FileMaterializeRequest{
-		PolarisID: file.PolarisID,
-		MimeType:  file.MimeType,
-		Filename:  file.OriginalFilename,
-		Purpose:   file.Purpose,
-		SourceURL: file.OriginURL,
-		InlineSrc: data,
-		Sha256:    file.Sha256,
-		Size:      file.Size,
-	})
+	defer func() { _ = content.Close() }()
+	data, err := io.ReadAll(content)
 	if err != nil {
-		return nil, apierror.NewError(http.StatusBadGateway, "provider_error", "materialization_failed", "file_id", "Provider file materialization failed.")
-	}
-	record := store.FileProviderHandle{
-		PolarisID:      file.PolarisID,
-		Provider:       providerName,
-		ProviderFileID: handle.ProviderFileID,
-		Purpose:        firstPurpose(handle.Purpose, file.Purpose),
-		SizeBytes:      firstPositive(handle.SizeBytes, file.Size),
-		MimeType:       firstNonEmpty(handle.MimeType, file.MimeType),
-		ExpiresAt:      handle.ExpiresAt,
-		CreatedAt:      handle.CreatedAt,
-	}
-	if record.CreatedAt.IsZero() {
-		record.CreatedAt = time.Now().UTC()
-	}
-	if err := r.Store.PutFileProviderHandle(ctx, record); err != nil {
 		return nil, err
 	}
-	return fileHandleResolution(file, &record), nil
+	return &modality.FilePart{Data: base64.StdEncoding.EncodeToString(data), MimeType: file.MimeType, Filename: file.OriginalFilename}, nil
 }
 
-func (r Resolver) ReadFileBytes(ctx context.Context, file *store.File) ([]byte, error) {
-	if len(file.InlineBytes) > 0 {
-		return append([]byte(nil), file.InlineBytes...), nil
+// resolveAtProvider refers to the copy of the file that the provider has. The
+// first request uploads it.
+func (r Resolver) resolveAtProvider(ctx context.Context, adapter modality.FilesAdapter, file *store.File, providerName, modelID string) (*modality.FilePart, error) {
+	namespaces, err := r.Registry.FileHandleNamespaces(providerName, modelID, fileMaterializeOperation, file.Purpose)
+	if err != nil {
+		return nil, fmt.Errorf("derive provider file namespace: %w", err)
 	}
-	if file.BlobKey != "" {
-		// Reuse the process-lifetime blob client for this config (B6): do not
-		// construct or Close it per read.
-		blobStore, err := globalBlobCache.get(r.Config)
-		if err != nil {
-			return nil, err
-		}
-		if blobStore == nil {
-			return nil, apierror.NewError(http.StatusNotFound, "invalid_request_error", "file_not_found", "file_id", "File blob backing is not configured.")
-		}
-		body, _, err := blobStore.Get(ctx, file.BlobKey)
-		if err != nil {
-			return nil, apierror.NewError(http.StatusNotFound, "invalid_request_error", "file_not_found", "file_id", "File content was not found.")
-		}
-		defer func() {
-			_ = body.Close()
-		}()
-		return io.ReadAll(io.LimitReader(body, config.EffectiveMaxFileUploadBytes(r.Config.Ingestion.MaxUploadBytes)+1))
+	cleanupScopes, err := r.Registry.FileCleanupScopes(providerName)
+	if err != nil {
+		return nil, fmt.Errorf("derive provider file cleanup scope: %w", err)
 	}
-	return nil, apierror.NewError(http.StatusNotFound, "invalid_request_error", "file_not_found", "file_id", "File content was not found.")
+	if len(namespaces) == 0 || len(cleanupScopes) == 0 {
+		return nil, errors.New("the provider account has no namespace for files")
+	}
+	upload := providerUpload{
+		Resolver: r, adapter: adapter, file: file, namespaces: namespaces,
+		claim: store.FileProviderMaterializationClaim{
+			PolarisID: file.PolarisID, Provider: providerName, Namespace: namespaces[0], CleanupScope: cleanupScopes[0],
+			ModelID: modelID, Operation: fileMaterializeOperation, Purpose: file.Purpose,
+		},
+	}
+	handle, err := upload.currentHandle(ctx)
+	if err == nil && handle == nil {
+		handle, err = upload.run(ctx)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &modality.FilePart{FileID: handle.ProviderFileID, MimeType: cmp.Or(strings.TrimSpace(handle.MimeType), file.MimeType), Filename: file.OriginalFilename}, nil
 }
 
-func BlobStoreFromConfig(cfg config.FilesConfig) (blob.BlobStore, error) {
-	switch strings.ToLower(strings.TrimSpace(cfg.Storage.BlobStore)) {
-	case "", "none":
-		return nil, nil
-	case "disk":
-		return blob.NewDiskStore(cfg.Storage.DiskPath)
-	case "s3":
-		return blob.NewS3Store(blob.S3Options{
-			Endpoint:        cfg.Storage.S3.Endpoint,
-			Bucket:          cfg.Storage.S3.Bucket,
-			Region:          cfg.Storage.S3.Region,
-			AccessKeyID:     cfg.Storage.S3.AccessKeyID,
-			SecretAccessKey: cfg.Storage.S3.SecretAccessKey,
-			SessionToken:    cfg.Storage.S3.SessionToken,
-			UseSSL:          cfg.Storage.S3.UseSSL,
-		})
-	default:
-		return nil, fmt.Errorf("invalid file blob store %q", cfg.Storage.BlobStore)
-	}
-}
-
-func SourceFromFilePart(part *modality.FilePart) modality.FileSource {
-	if part == nil {
-		return modality.FileSource{}
-	}
-	switch {
-	case strings.HasPrefix(strings.TrimSpace(part.FileID), "pl_file_"):
-		return modality.FileSource{
-			Kind:      modality.FileSourcePolarisRef,
-			PolarisID: strings.TrimSpace(part.FileID),
-			MimeType:  part.MimeType,
-			Filename:  part.Filename,
-		}
-	case strings.TrimSpace(part.FileID) != "":
-		return modality.FileSource{
-			Kind:       modality.FileSourceProviderRef,
-			ProviderID: strings.TrimSpace(part.FileID),
-			MimeType:   part.MimeType,
-			Filename:   part.Filename,
-		}
-	case strings.TrimSpace(part.URL) != "":
-		return modality.FileSource{
-			Kind:     modality.FileSourceURL,
-			URL:      strings.TrimSpace(part.URL),
-			MimeType: part.MimeType,
-			Filename: part.Filename,
-		}
-	case strings.TrimSpace(part.Data) != "":
-		return modality.FileSource{
-			Kind:      modality.FileSourceInline,
-			InlineB64: strings.TrimSpace(part.Data),
-			MimeType:  part.MimeType,
-			Filename:  part.Filename,
-		}
-	default:
-		return modality.FileSource{}
-	}
-}
-
+// DataURI returns inline data as a URL.
 func DataURI(mimeType string, b64 string) string {
-	if strings.TrimSpace(mimeType) == "" {
-		mimeType = "application/octet-stream"
-	}
-	return "data:" + mimeType + ";base64," + b64
-}
-
-func fileHandleResolution(file *store.File, handle *store.FileProviderHandle) *ResolvedFile {
-	return &ResolvedFile{
-		Kind:       ResolvedProviderRef,
-		ProviderID: handle.ProviderFileID,
-		MimeType:   firstNonEmpty(handle.MimeType, file.MimeType),
-		Filename:   file.OriginalFilename,
-		Purpose:    firstPurpose(handle.Purpose, file.Purpose),
-		PolarisID:  file.PolarisID,
-	}
+	return "data:" + cmp.Or(strings.TrimSpace(mimeType), "application/octet-stream") + ";base64," + b64
 }
 
 func fileStoreError(err error) error {
-	if err == nil {
+	switch {
+	case err == nil:
 		return nil
-	}
-	if err == store.ErrNotFound {
+	case errors.Is(err, store.ErrNotFound):
 		return apierror.NewError(http.StatusNotFound, "invalid_request_error", "file_not_found", "file_id", "File was not found.")
+	default:
+		return apierror.StoreUnavailable(err)
 	}
-	return err
-}
-
-func providerHandleExpired(handle *store.FileProviderHandle) bool {
-	return handle != nil && handle.ExpiresAt != nil && time.Now().After(*handle.ExpiresAt)
-}
-
-func acceptsURL(mimeType string) bool {
-	return strings.HasPrefix(mimeType, "image/") || strings.HasPrefix(mimeType, "audio/") || mimeType == "application/pdf"
 }
 
 func preferVisionTransport(providerName string, mimeType string) bool {
@@ -350,45 +168,4 @@ func preferVisionTransport(providerName string, mimeType string) bool {
 	default:
 		return false
 	}
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if strings.TrimSpace(value) != "" {
-			return value
-		}
-	}
-	return ""
-}
-
-func firstPurpose(values ...modality.FilePurpose) modality.FilePurpose {
-	for _, value := range values {
-		if value != "" {
-			return value
-		}
-	}
-	return modality.FilePurposeUserData
-}
-
-func firstPositive(values ...int64) int64 {
-	for _, value := range values {
-		if value > 0 {
-			return value
-		}
-	}
-	return 0
-}
-
-func BytesSource(data []byte, mimeType string, filename string) modality.FileSource {
-	return modality.FileSource{
-		Kind:        modality.FileSourceInline,
-		InlineBytes: append([]byte(nil), data...),
-		InlineB64:   base64.StdEncoding.EncodeToString(data),
-		MimeType:    mimeType,
-		Filename:    filename,
-	}
-}
-
-func ReaderUpload(data []byte) io.Reader {
-	return bytes.NewReader(data)
 }

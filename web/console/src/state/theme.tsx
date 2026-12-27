@@ -1,51 +1,56 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { readSetting, saveSetting } from "./storage";
 
-export type Theme = "light" | "dark";
-export type Mode = "standard" | "advanced";
+const THEME_SETTING = "polaris.theme";
+
+export type Theme = "system" | "light" | "dark";
+export type ResolvedTheme = "light" | "dark";
 
 interface ThemeCtx {
   theme: Theme;
-  mode: Mode;
+  resolvedTheme: ResolvedTheme;
   toggleTheme: () => void;
-  toggleMode: () => void;
   setTheme: (t: Theme) => void;
-  setMode: (m: Mode) => void;
 }
 
 const Ctx = createContext<ThemeCtx | null>(null);
 
 function initialTheme(): Theme {
-  const saved = localStorage.getItem("polaris.theme");
-  if (saved === "light" || saved === "dark") return saved;
-  return window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-}
-function initialMode(): Mode {
-  return localStorage.getItem("polaris.mode") === "advanced" ? "advanced" : "standard";
+  const saved = readSetting(THEME_SETTING);
+  return saved === "light" || saved === "dark" || saved === "system" ? saved : "system";
 }
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const [theme, setTheme] = useState<Theme>(initialTheme);
-  const [mode, setMode] = useState<Mode>(initialMode);
+  const [systemTheme, setSystemTheme] = useState<ResolvedTheme>(() =>
+    window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light"
+  );
+  const resolvedTheme = theme === "system" ? systemTheme : theme;
 
   useEffect(() => {
-    document.documentElement.setAttribute("data-theme", theme);
-    localStorage.setItem("polaris.theme", theme);
-  }, [theme]);
+    const media = window.matchMedia?.("(prefers-color-scheme: dark)");
+    if (!media) return;
+    const update = (event: MediaQueryListEvent | MediaQueryList) =>
+      setSystemTheme(event.matches ? "dark" : "light");
+    update(media);
+    media.addEventListener?.("change", update);
+    return () => media.removeEventListener?.("change", update);
+  }, []);
+
   useEffect(() => {
-    document.documentElement.setAttribute("data-mode", mode);
-    localStorage.setItem("polaris.mode", mode);
-  }, [mode]);
+    document.documentElement.setAttribute("data-theme", resolvedTheme);
+    document.documentElement.style.colorScheme = resolvedTheme;
+    saveSetting(THEME_SETTING, theme);
+  }, [resolvedTheme, theme]);
 
   const value = useMemo<ThemeCtx>(
     () => ({
       theme,
-      mode,
-      toggleTheme: () => setTheme((t) => (t === "light" ? "dark" : "light")),
-      toggleMode: () => setMode((m) => (m === "standard" ? "advanced" : "standard")),
+      resolvedTheme,
+      toggleTheme: () => setTheme(resolvedTheme === "light" ? "dark" : "light"),
       setTheme,
-      setMode,
     }),
-    [theme, mode]
+    [theme, resolvedTheme]
   );
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

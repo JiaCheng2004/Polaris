@@ -1,165 +1,156 @@
 package openai
 
 import (
-	"context"
-	"encoding/json"
-	"io"
-	"mime"
-	"mime/multipart"
+	"maps"
 	"net/http"
-	"net/http/httptest"
+	"reflect"
 	"testing"
-	"time"
 
-	"github.com/JiaCheng2004/Polaris/internal/config"
 	"github.com/JiaCheng2004/Polaris/internal/modality"
 )
 
-func TestVoiceAdapterTextToSpeech(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/audio/speech" {
-			t.Fatalf("unexpected path %s", r.URL.Path)
-		}
-		if got := r.Header.Get("Authorization"); got != "Bearer sk-test" {
-			t.Fatalf("unexpected Authorization header %q", got)
-		}
+func speechOf(text string) *modality.TTSRequest {
+	return &modality.TTSRequest{Input: text, Voice: "nova", ResponseFormat: "wav"}
+}
 
-		var payload map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-			t.Fatalf("decode request: %v", err)
-		}
-		if payload["model"] != "tts-1" {
-			t.Fatalf("expected stripped provider model, got %#v", payload["model"])
-		}
-		if payload["voice"] != "nova" {
-			t.Fatalf("unexpected voice %#v", payload["voice"])
-		}
-		if payload["response_format"] != "wav" {
-			t.Fatalf("unexpected response_format %#v", payload["response_format"])
-		}
+func TestTextToSpeech(t *testing.T) {
+	t.Parallel()
 
-		w.Header().Set("Content-Type", "audio/wav")
-		_, _ = w.Write([]byte("RIFFtest"))
-	}))
-	defer server.Close()
-
-	client := NewClient(config.ProviderConfig{
-		APIKey:  "sk-test",
-		BaseURL: server.URL + "/v1",
-		Timeout: time.Second,
-	})
-	adapter := NewVoiceAdapter(client, "openai/tts-1")
-
-	response, err := adapter.TextToSpeech(context.Background(), &modality.TTSRequest{
-		Model:          "openai/tts-1",
-		Input:          "Hello from Polaris",
-		Voice:          "nova",
-		ResponseFormat: "wav",
-	})
+	client, request := newRecordingClient(t, reply(http.StatusOK, "audio/wav", "RIFF"))
+	response, err := NewVoiceAdapter(client, "openai/speech-model").TextToSpeech(t.Context(), speechOf("hello"))
 	if err != nil {
-		t.Fatalf("TextToSpeech() error = %v", err)
+		t.Fatal(err)
 	}
-	if got := string(response.Data); got != "RIFFtest" {
-		t.Fatalf("unexpected audio body %q", got)
+	if string(response.Data) != "RIFF" || response.ContentType != "audio/wav" {
+		t.Errorf("response = %q %q", response.Data, response.ContentType)
 	}
-	if response.ContentType != "audio/wav" {
-		t.Fatalf("unexpected content type %q", response.ContentType)
+	if want := `{"model":"speech-model","input":"hello","voice":"nova","response_format":"wav"}`; request.path != "/v1/audio/speech" || string(request.body) != want {
+		t.Errorf("request = %s %s, want %s", request.path, request.body, want)
 	}
 }
 
-func TestVoiceAdapterSpeechToTextVerboseJSON(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/audio/transcriptions" {
-			t.Fatalf("unexpected path %s", r.URL.Path)
-		}
-		if got := r.Header.Get("Authorization"); got != "Bearer sk-test" {
-			t.Fatalf("unexpected Authorization header %q", got)
-		}
+func TestTextToSpeechRefusesUnusableResponses(t *testing.T) {
+	t.Parallel()
 
-		mediaType, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-		if err != nil {
-			t.Fatalf("ParseMediaType() error = %v", err)
-		}
-		if mediaType != "multipart/form-data" {
-			t.Fatalf("unexpected media type %q", mediaType)
-		}
+	for name, tc := range map[string]struct {
+		contentType, body, code string
+	}{
+		"nothing":       {"audio/wav", "", "provider_invalid_response"},
+		"too large":     {"audio/wav", "12345", "provider_response_too_large"},
+		"a web page":    {"text/html", "<html>", "provider_media_type_invalid"},
+		"an error body": {"application/json", `{"error":{}}`, "provider_media_type_invalid"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			client, _ := newRecordingClient(t, reply(http.StatusOK, tc.contentType, tc.body))
+			adapter := NewVoiceAdapter(client, "openai/speech-model")
+			adapter.maxAudioBytes = 4
+			_, err := adapter.TextToSpeech(t.Context(), speechOf("hello"))
+			wantCode(t, err, http.StatusBadGateway, tc.code)
+		})
+	}
+}
 
-		reader := multipart.NewReader(r.Body, params["boundary"])
-		fields := map[string][]string{}
-		files := map[string][]byte{}
-		for {
-			part, err := reader.NextPart()
-			if err == io.EOF {
-				break
-			}
-			if err != nil {
-				t.Fatalf("NextPart() error = %v", err)
-			}
-
-			data, err := io.ReadAll(part)
-			if err != nil {
-				t.Fatalf("ReadAll() error = %v", err)
-			}
-			if part.FileName() != "" {
-				files[part.FormName()] = data
-				continue
-			}
-			fields[part.FormName()] = append(fields[part.FormName()], string(data))
-		}
-
-		if got := fields["model"]; len(got) != 1 || got[0] != "whisper-1" {
-			t.Fatalf("unexpected model field %#v", got)
-		}
-		if got := fields["response_format"]; len(got) != 1 || got[0] != "verbose_json" {
-			t.Fatalf("unexpected response_format field %#v", got)
-		}
-		if got := fields["timestamp_granularities[]"]; len(got) != 1 || got[0] != "segment" {
-			t.Fatalf("unexpected timestamp_granularities field %#v", got)
-		}
-		if got := fields["language"]; len(got) != 1 || got[0] != "en" {
-			t.Fatalf("unexpected language field %#v", got)
-		}
-		if got := fields["temperature"]; len(got) != 1 || got[0] != "0.2" {
-			t.Fatalf("unexpected temperature field %#v", got)
-		}
-		if got := string(files["file"]); got != "wav-bytes" {
-			t.Fatalf("unexpected file payload %q", got)
-		}
-
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{
-			"text":"Hello from speech",
-			"language":"en",
-			"duration":3.42,
-			"segments":[{"id":0,"start":0.0,"end":3.42,"text":"Hello from speech"}]
-		}`))
-	}))
-	defer server.Close()
-
-	client := NewClient(config.ProviderConfig{
-		APIKey:  "sk-test",
-		BaseURL: server.URL + "/v1",
-		Timeout: time.Second,
-	})
-	adapter := NewVoiceAdapter(client, "openai/whisper-1")
+func recordingOf(format string) *modality.STTRequest {
 	temperature := 0.2
+	return &modality.STTRequest{
+		File: []byte("wav"), Filename: "sample.wav", ContentType: "audio/wav",
+		Language: "en", ResponseFormat: format, Temperature: &temperature,
+	}
+}
 
-	response, err := adapter.SpeechToText(context.Background(), &modality.STTRequest{
-		Model:          "openai/whisper-1",
-		File:           []byte("wav-bytes"),
-		Filename:       "sample.wav",
-		ContentType:    "audio/wav",
-		Language:       "en",
-		ResponseFormat: "json",
-		Temperature:    &temperature,
-	})
-	if err != nil {
-		t.Fatalf("SpeechToText() error = %v", err)
+func TestSpeechToText(t *testing.T) {
+	t.Parallel()
+
+	const (
+		whisper = `{"text":"hi","language":"english","duration":3.5,"segments":[{"id":0,"start":0,"end":3.5,"text":"hi"}],"usage":{"type":"duration","seconds":4}}`
+		tokens  = `{"text":"hi","usage":{"type":"tokens","input_tokens":14,"input_token_details":{"text_tokens":4,"audio_tokens":10},"output_tokens":45,"total_tokens":59}}`
+		current = `{"text":"hi","languages":[{"code":"en"}],"usage":{"type":"duration","seconds":2}}`
+	)
+	segments := []modality.TranscriptSegment{{End: 3.5, Text: "hi"}}
+	for name, tc := range map[string]struct {
+		model, format, response string
+		sent                    map[string]string
+		want                    modality.TranscriptResponse
+	}{
+		"Whisper": {
+			"whisper-1", "json", whisper,
+			map[string]string{"response_format": "verbose_json", "timestamp_granularities[]": "segment", "language": "en"},
+			modality.TranscriptResponse{Text: "hi", Language: "english", Duration: 3.5, Segments: segments, Usage: &modality.TranscriptUsage{Type: "duration", Seconds: 4}},
+		},
+		"captions": {
+			"whisper-large-v3", "srt", `{"text":"hi","duration":3.5,"segments":[{"id":0,"start":0,"end":3.5,"text":"hi"}]}`,
+			map[string]string{"response_format": "verbose_json", "timestamp_granularities[]": "segment", "language": "en"},
+			modality.TranscriptResponse{Text: "hi", Duration: 3.5, Segments: segments},
+		},
+		"billed by tokens": {
+			"other-transcriber", "text", tokens,
+			map[string]string{"response_format": "json", "language": "en"},
+			modality.TranscriptResponse{Text: "hi", Usage: &modality.TranscriptUsage{Type: "tokens", TranscriptTokens: &modality.TranscriptTokens{
+				InputTokens: 14, InputTokenDetails: modality.TranscriptInputTokens{TextTokens: 4, AudioTokens: 10}, OutputTokens: 45, TotalTokens: 59,
+			}}},
+		},
+		"details missing": {
+			"other-transcriber", "json", `{"text":"","usage":{"type":"tokens","input_tokens":14,"output_tokens":1}}`,
+			map[string]string{"response_format": "json", "language": "en"},
+			modality.TranscriptResponse{Usage: &modality.TranscriptUsage{Type: "tokens", TranscriptTokens: &modality.TranscriptTokens{
+				InputTokens: 14, InputTokenDetails: modality.TranscriptInputTokens{AudioTokens: 14}, OutputTokens: 1, TotalTokens: 15,
+			}}},
+		},
+		"several languages expected": {
+			"gpt-transcribe", "text", current,
+			map[string]string{"response_format": "json", "languages[]": "en"},
+			modality.TranscriptResponse{Text: "hi", Language: "en", Usage: &modality.TranscriptUsage{Type: "duration", Seconds: 2}},
+		},
+		"several languages spoken": {
+			"gpt-transcribe", "json", `{"text":"hi","languages":[{"code":"en"},{"code":"fr"}],"usage":{"type":"words"}}`,
+			map[string]string{"response_format": "json", "languages[]": "en"},
+			modality.TranscriptResponse{Text: "hi"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			client, request := newRecordingClient(t, reply(http.StatusOK, "application/json", tc.response))
+			response, err := NewVoiceAdapter(client, "openai/"+tc.model).SpeechToText(t.Context(), recordingOf(tc.format))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(*response, tc.want) {
+				t.Errorf("response = %+v, want %+v", response, tc.want)
+			}
+			fields, files := readForm(t, request)
+			tc.sent["model"], tc.sent["temperature"] = tc.model, "0.2"
+			if request.path != "/v1/audio/transcriptions" || !maps.Equal(fields, tc.sent) {
+				t.Errorf("request = %s %v, want %v", request.path, fields, tc.sent)
+			}
+			if files["file"] != (formFile{"sample.wav", "audio/wav", "wav"}) {
+				t.Errorf("file = %#v", files["file"])
+			}
+		})
 	}
-	if response.Text != "Hello from speech" || response.Language != "en" || response.Duration != 3.42 {
-		t.Fatalf("unexpected transcript response %#v", response)
-	}
-	if len(response.Segments) != 1 || response.Segments[0].Text != "Hello from speech" {
-		t.Fatalf("unexpected transcript segments %#v", response.Segments)
+}
+
+func TestSpeechToTextErrors(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		model, format, response, code string
+		status                        int
+	}{
+		"no times for captions": {"gpt-transcribe", "vtt", "", "response_format_not_supported", http.StatusBadRequest},
+		"malformed":             {"gpt-transcribe", "json", `{`, "provider_invalid_response", http.StatusBadGateway},
+		"negative length":       {"whisper-1", "json", `{"text":"hi","duration":-1}`, "provider_invalid_response", http.StatusBadGateway},
+		"negative tokens":       {"other-transcriber", "json", `{"text":"hi","usage":{"type":"tokens","output_tokens":-1}}`, "provider_invalid_response", http.StatusBadGateway},
+		"reported failure":      {"whisper-1", "json", `{"error":{"message":"down","type":"server_error"}}`, "provider_server_error", http.StatusBadGateway},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			client, request := newRecordingClient(t, reply(http.StatusOK, "application/json", tc.response))
+			_, err := NewVoiceAdapter(client, "openai/"+tc.model).SpeechToText(t.Context(), recordingOf(tc.format))
+			wantCode(t, err, tc.status, tc.code)
+			if sent := request.path != ""; sent != (tc.response != "") {
+				t.Errorf("a request was sent: %t", sent)
+			}
+		})
 	}
 }

@@ -1,0 +1,2 @@
+# The documentation site (make docs-build). Lock file: scripts/ci/requirements.sh --write
+mkdocs-material==9.8.3

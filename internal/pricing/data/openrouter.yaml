@@ -1,0 +1,74 @@
+version: 1
+models:
+  openrouter/openai/gpt-6.2-sol:
+    source: https://openrouter.ai/api/v1/models
+    effective_from: 2026-12-23
+    notes: Prompts of 272,000 input tokens and more pay the higher rates.
+    tiered_pricing:
+      - id: lt_272k
+        range: [0, 271999]
+        input_per_mtok: 2.00
+        output_per_mtok: 10.00
+        output_reasoning_per_mtok: 10.00
+        cache_read_per_mtok: 0.10
+        cache_write_5m_per_mtok: 2.50
+      - id: gte_272k
+        range: [271999, 0]
+        input_per_mtok: 4.00
+        output_per_mtok: 15.00
+        output_reasoning_per_mtok: 15.00
+        cache_read_per_mtok: 0.20
+        cache_write_5m_per_mtok: 5.00
+
+  openrouter/openai/gpt-6-luna:
+    source: https://openrouter.ai/api/v1/models
+    effective_from: 2026-12-23
+    notes: Prompts of 272,000 input tokens and more pay the higher rates.
+    tiered_pricing:
+      - id: lt_272k
+        range: [0, 271999]
+        input_per_mtok: 0.10
+        output_per_mtok: 0.50
+        output_reasoning_per_mtok: 0.50
+        cache_read_per_mtok: 0.01
+        cache_write_5m_per_mtok: 0.125
+      - id: gte_272k
+        range: [271999, 0]
+        input_per_mtok: 0.20
+        output_per_mtok: 0.75
+        output_reasoning_per_mtok: 0.75
+        cache_read_per_mtok: 0.02
+        cache_write_5m_per_mtok: 0.25
+
+  openrouter/anthropic/claude-opus-5.6:
+    source: https://openrouter.ai/api/v1/models
+    effective_from: 2026-12-23
+    pricing: { input_per_mtok: 4.00, output_per_mtok: 20.00, output_reasoning_per_mtok: 20.00, cache_read_per_mtok: 0.20, cache_write_5m_per_mtok: 5.00, cache_write_1h_per_mtok: 8.00 }
+
+  openrouter/anthropic/claude-sonnet-5.6:
+    source: https://openrouter.ai/api/v1/models
+    effective_from: 2026-12-23
+    pricing: { input_per_mtok: 2.00, output_per_mtok: 10.00, output_reasoning_per_mtok: 10.00, cache_read_per_mtok: 0.10, cache_write_5m_per_mtok: 2.50, cache_write_1h_per_mtok: 4.00 }
+
+  openrouter/google/gemini-4-carbon:
+    source: https://openrouter.ai/api/v1/models
+    effective_from: 2026-12-23
+    pricing: { input_per_mtok: 4.00, output_per_mtok: 20.00, output_reasoning_per_mtok: 20.00, cache_read_per_mtok: 0.20, input_image_token_per_mtok: 4.00, input_audio_token_per_mtok: 4.00, cached_audio_token_per_mtok: 0.20 }
+
+  openrouter/x-ai/grok-4.7:
+    source: https://openrouter.ai/api/v1/models
+    effective_from: 2026-12-23
+    notes: Prompts of 200,000 input tokens and more pay the higher rates.
+    tiered_pricing:
+      - id: lt_200k
+        range: [0, 199999]
+        input_per_mtok: 2.00
+        output_per_mtok: 6.00
+        output_reasoning_per_mtok: 6.00
+        cache_read_per_mtok: 0.50
+      - id: gte_200k
+        range: [199999, 0]
+        input_per_mtok: 4.00
+        output_per_mtok: 12.00
+        output_reasoning_per_mtok: 12.00
+        cache_read_per_mtok: 1.00

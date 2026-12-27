@@ -2,16 +2,20 @@
   "title": "Polaris Overview",
   "uid": "polaris-overview",
   "schemaVersion": 39,
-  "version": 2,
+  "version": 4,
   "refresh": "30s",
-  "tags": ["polaris", "gateway", "observability"],
+  "tags": [
+    "polaris",
+    "gateway",
+    "observability"
+  ],
   "timezone": "browser",
-  "templating": {
-    "list": []
-  },
   "time": {
     "from": "now-6h",
     "to": "now"
+  },
+  "templating": {
+    "list": []
   },
   "panels": [
     {
@@ -22,18 +26,23 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        }
+      },
       "targets": [
         {
-          "expr": "sum(rate(polaris_requests_total[5m])) by (interface_family, status)",
-          "legendFormat": "{{interface_family}} / {{status}}",
-          "refId": "A"
+          "refId": "A",
+          "expr": "sum(rate(polaris_requests_total[5m])) by (operation, status)",
+          "legendFormat": "{{operation}} / {{status}}"
         }
       ],
       "gridPos": {
-        "h": 8,
-        "w": 8,
         "x": 0,
-        "y": 0
+        "y": 0,
+        "w": 8,
+        "h": 8
       }
     },
     {
@@ -44,23 +53,29 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        }
+      },
       "targets": [
         {
+          "refId": "A",
           "expr": "sum(rate(polaris_provider_errors_total[5m])) by (provider, error_type)",
-          "legendFormat": "{{provider}} / {{error_type}}",
-          "refId": "A"
+          "legendFormat": "{{provider}} / {{error_type}}"
         }
       ],
       "gridPos": {
-        "h": 8,
-        "w": 8,
         "x": 8,
-        "y": 0
+        "y": 0,
+        "w": 8,
+        "h": 8
       }
     },
     {
       "id": 3,
-      "title": "Rate Limit Hits",
+      "title": "Circuits Not Closed",
+      "description": "1 = open, 2 = trying again. Without a model, it is the connection to the provider.",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
@@ -68,16 +83,16 @@
       },
       "targets": [
         {
-          "expr": "sum(rate(polaris_rate_limit_hits_total[5m])) by (key_id)",
-          "legendFormat": "{{key_id}}",
-          "refId": "A"
+          "refId": "A",
+          "expr": "polaris_breaker_state > 0",
+          "legendFormat": "{{provider}} {{model}}"
         }
       ],
       "gridPos": {
-        "h": 8,
-        "w": 8,
         "x": 16,
-        "y": 0
+        "y": 0,
+        "w": 8,
+        "h": 8
       }
     },
     {
@@ -88,18 +103,23 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        }
+      },
       "targets": [
         {
-          "expr": "histogram_quantile(0.95, sum(rate(polaris_request_duration_seconds_bucket[5m])) by (le, interface_family, provider))",
-          "legendFormat": "{{interface_family}} / {{provider}}",
-          "refId": "A"
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum(rate(polaris_request_duration_seconds_bucket[5m])) by (le, operation, provider))",
+          "legendFormat": "{{operation}} / {{provider}}"
         }
       ],
       "gridPos": {
-        "h": 8,
-        "w": 12,
         "x": 0,
-        "y": 8
+        "y": 8,
+        "w": 12,
+        "h": 8
       }
     },
     {
@@ -110,18 +130,23 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        }
+      },
       "targets": [
         {
+          "refId": "A",
           "expr": "histogram_quantile(0.95, sum(rate(polaris_provider_latency_seconds_bucket[5m])) by (le, provider))",
-          "legendFormat": "{{provider}}",
-          "refId": "A"
+          "legendFormat": "{{provider}}"
         }
       ],
       "gridPos": {
-        "h": 8,
-        "w": 12,
         "x": 12,
-        "y": 8
+        "y": 8,
+        "w": 12,
+        "h": 8
       }
     },
     {
@@ -132,18 +157,23 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        }
+      },
       "targets": [
         {
-          "expr": "sum(rate(polaris_failovers_total[5m])) by (from_model, to_model)",
-          "legendFormat": "{{from_model}} -> {{to_model}}",
-          "refId": "A"
+          "refId": "A",
+          "expr": "sum(rate(polaris_failovers_total[5m])) by (operation, from_provider, to_provider)",
+          "legendFormat": "{{operation}}: {{from_provider}} -> {{to_provider}}"
         }
       ],
       "gridPos": {
-        "h": 8,
-        "w": 8,
         "x": 0,
-        "y": 16
+        "y": 16,
+        "w": 8,
+        "h": 8
       }
     },
     {
@@ -156,16 +186,16 @@
       },
       "targets": [
         {
-          "expr": "sum(polaris_active_streams) by (provider, model)",
-          "legendFormat": "{{provider}} / {{model}}",
-          "refId": "A"
+          "refId": "A",
+          "expr": "sum(polaris_active_streams) by (operation, modality, provider)",
+          "legendFormat": "{{operation}} / {{modality}} / {{provider}}"
         }
       ],
       "gridPos": {
-        "h": 8,
-        "w": 8,
         "x": 8,
-        "y": 16
+        "y": 16,
+        "w": 8,
+        "h": 8
       }
     },
     {
@@ -176,23 +206,66 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "cps"
+        }
+      },
       "targets": [
         {
+          "refId": "A",
           "expr": "sum(rate(polaris_tokens_total[5m])) by (provider, direction, token_source)",
-          "legendFormat": "{{provider}} / {{direction}} / {{token_source}}",
-          "refId": "A"
+          "legendFormat": "{{provider}} / {{direction}} / {{token_source}}"
         }
       ],
       "gridPos": {
-        "h": 8,
-        "w": 8,
         "x": 16,
-        "y": 16
+        "y": 16,
+        "w": 8,
+        "h": 8
       }
     },
     {
       "id": 9,
-      "title": "Estimated Cost (1h)",
+      "title": "Refused By Polaris",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(polaris_rate_limit_hits_total[5m])) by (operation)",
+          "legendFormat": "rate limit: {{operation}}"
+        },
+        {
+          "refId": "B",
+          "expr": "sum(rate(polaris_budget_denials_total[5m])) by (operation)",
+          "legendFormat": "budget: {{operation}}"
+        },
+        {
+          "refId": "C",
+          "expr": "sum(rate(polaris_shed_total[5m])) by (provider, reason)",
+          "legendFormat": "load: {{provider}} / {{reason}}"
+        }
+      ],
+      "gridPos": {
+        "x": 0,
+        "y": 24,
+        "w": 8,
+        "h": 8
+      }
+    },
+    {
+      "id": 10,
+      "title": "Lost Usage And Audit Records (1h)",
+      "description": "Anything above zero means that reports are incomplete.",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
@@ -200,16 +273,43 @@
       },
       "targets": [
         {
-          "expr": "sum(increase(polaris_estimated_cost_usd[1h])) by (provider)",
-          "legendFormat": "{{provider}}",
-          "refId": "A"
+          "refId": "A",
+          "expr": "sum(increase(polaris_usage_dropped_total[1h])) by (kind, reason)",
+          "legendFormat": "{{kind}} / {{reason}}"
         }
       ],
       "gridPos": {
-        "h": 8,
-        "w": 24,
-        "x": 0,
-        "y": 24
+        "x": 8,
+        "y": 24,
+        "w": 8,
+        "h": 8
+      }
+    },
+    {
+      "id": 11,
+      "title": "Estimated Cost (1h)",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(increase(polaris_estimated_cost_usd_total[1h])) by (provider)",
+          "legendFormat": "{{provider}}"
+        }
+      ],
+      "gridPos": {
+        "x": 16,
+        "y": 24,
+        "w": 8,
+        "h": 8
       }
     }
   ]

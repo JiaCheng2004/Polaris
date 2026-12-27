@@ -1,56 +1,40 @@
+# Production: the gateway alone. PostgreSQL, Valkey and S3 are yours to run and to back up; their
+# addresses have to use TLS with certificates that can be verified. The gateway itself speaks
+# HTTP, so put a proxy with TLS in front of it. .env.example explains the variables.
+
 services:
   polaris:
     build:
       context: .
       dockerfile: deployments/Dockerfile
     ports:
-      - "8080:8080"
+      - "${POLARIS_BIND_ADDRESS:-0.0.0.0}:${POLARIS_PORT:-8080}:8080"
     volumes:
-      - ./config/polaris.example.yaml:/etc/polaris/polaris.yaml:ro
+      - ${POLARIS_CONFIG_PATH:-./config/polaris.example.yaml}:/etc/polaris/polaris.yaml:ro
+    env_file: deployments/providers.env
     environment:
-      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
-      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
-      GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
-      VOLCENGINE_ARK_API_KEY: ${VOLCENGINE_ARK_API_KEY:-}
-      XAI_API_KEY: ${XAI_API_KEY:-}
-      DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:-}
-      DATABASE_URL: postgres://polaris:polaris@postgres:5432/polaris?sslmode=disable
-      REDIS_URL: redis://redis:6379/0
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
+      POLARIS_API_KEY_PEPPER: ${POLARIS_API_KEY_PEPPER:?at least 32 random bytes}
+      POLARIS_TOKEN_SIGNING_KEY: ${POLARIS_TOKEN_SIGNING_KEY:?at least 32 other random bytes}
+      POLARIS_FILE_LIFECYCLE_KEY: ${POLARIS_FILE_LIFECYCLE_KEY:?at least 32 other random bytes}
+      DATABASE_URL: ${DATABASE_URL:?the address of PostgreSQL}
+      VALKEY_URL: ${VALKEY_URL:?the address of Valkey, with its password}
+      POLARIS_FILES_S3_ENDPOINT: ${POLARIS_FILES_S3_ENDPOINT:?the HTTPS address of the object store}
+      POLARIS_FILES_S3_BUCKET: ${POLARIS_FILES_S3_BUCKET:-polaris}
+      POLARIS_FILES_S3_REGION: ${POLARIS_FILES_S3_REGION:-us-east-1}
+      POLARIS_FILES_S3_ACCESS_KEY_ID: ${POLARIS_FILES_S3_ACCESS_KEY_ID:?the access key of the object store}
+      POLARIS_FILES_S3_SECRET_ACCESS_KEY: ${POLARIS_FILES_S3_SECRET_ACCESS_KEY:?the secret key of the object store}
+      # Readiness and metrics. The health check of the image asks here, so this must not be
+      # published as a port.
+      POLARIS_METRICS_LISTEN_ADDRESS: ${POLARIS_METRICS_LISTEN_ADDRESS:-127.0.0.1:9090}
+      POLARIS_OTEL_ENDPOINT: ${POLARIS_OTEL_ENDPOINT:-}
+    read_only: true
+    tmpfs:
+      # Uploads and videos in transfer: the largest one times the number that arrive at once.
+      - /tmp:size=${POLARIS_TEMP_STORAGE_SIZE:-2g},mode=1777
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    stop_grace_period: 1m # at least shutdown_timeout + 15s
+    logging:
+      driver: json-file
+      options: { max-size: 10m, max-file: "5" }
     restart: unless-stopped
-
-  postgres:
-    image: postgres:17-alpine
-    environment:
-      POSTGRES_USER: ${POSTGRES_USER:-polaris}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-polaris}
-      POSTGRES_DB: ${POSTGRES_DB:-polaris}
-    volumes:
-      - pgdata:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-polaris} -d ${POSTGRES_DB:-polaris}"]
-      interval: 5s
-      timeout: 5s
-      retries: 5
-    restart: unless-stopped
-
-  redis:
-    image: redis:7-alpine
-    command: ["redis-server", "--appendonly", "yes"]
-    volumes:
-      - redisdata:/data
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 5s
-      timeout: 5s
-      retries: 5
-    restart: unless-stopped
-
-volumes:
-  pgdata:
-  redisdata:

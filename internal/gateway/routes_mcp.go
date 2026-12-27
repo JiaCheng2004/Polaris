@@ -2,59 +2,58 @@ package gateway
 
 import (
 	"net/http"
-	"strings"
+	"slices"
 
+	"github.com/JiaCheng2004/Polaris/internal/gateway/broker"
+	"github.com/JiaCheng2004/Polaris/internal/gateway/httputil"
 	"github.com/JiaCheng2004/Polaris/internal/gateway/middleware"
 	"github.com/JiaCheng2004/Polaris/internal/mcp"
 	"github.com/gin-gonic/gin"
 )
 
-func registerMCPRoutes(engine *gin.Engine, deps Dependencies, handlers routeHandlers) {
-	apiKeyAuth := middleware.Auth(deps.Runtime, deps.Store, deps.AuthCache, deps.VirtualKeyCache, deps.Logger)
-
-	mcpAuth := apiKeyAuth
-	if mcpConfig := deps.Config.MCP; sliceContains(mcpConfig.Auth, "oauth") && mcpConfig.OAuth.ResourceURI != "" {
-		rs := mcp.NewResourceServer(mcp.OAuthConfig{
-			ResourceURI:          mcpConfig.OAuth.ResourceURI,
-			AuthorizationServers: mcpConfig.OAuth.AuthorizationServers,
-			JWKSCacheTTL:         mcpConfig.OAuth.JWKSCacheTTL,
-		}, nil)
-		var fallback gin.HandlerFunc
-		if sliceContains(mcpConfig.Auth, "api_key") {
-			fallback = apiKeyAuth
-		}
-		metadataURL := metadataURLFor(mcpConfig.OAuth.ResourceURI)
-		engine.GET("/.well-known/oauth-protected-resource", func(c *gin.Context) {
-			c.JSON(http.StatusOK, rs.ProtectedResourceMetadata())
-		})
-		mcpAuth = middleware.MCPOAuth(rs, metadataURL, fallback)
-	}
-
-	group := engine.Group("/mcp")
-	group.Use(
+// registerMCP lays down the MCP endpoints. Production does not have them, because tools and
+// bindings do not belong to projects yet.
+func registerMCP(engine *gin.Engine, deps Dependencies) {
+	tools := broker.New(broker.Deps{
+		Runtime: deps.Runtime, Store: deps.Persistence.evaluation, Tools: deps.ToolRegistry, Metrics: deps.Metrics, Version: deps.Version,
+	})
+	aggregate, binding := httputil.Handle(tools.Aggregate), httputil.Handle(tools.Binding)
+	group := engine.Group("/mcp",
 		middleware.MCPEnabled(deps.Runtime),
-		mcpAuth,
-		middleware.Budget(deps.Runtime, deps.Store, deps.Metrics, deps.AuditLogger, deps.Logger),
+		middleware.MCPOrigin(deps.Runtime),
+		authenticateMCP(engine, deps),
+		middleware.RateLimit(deps.Runtime, deps.Cache, deps.Logger, deps.Metrics),
+		middleware.Budget(deps.Runtime, deps.Persistence.evaluation, deps.Metrics, deps.AuditLogger, deps.Logger, nil),
 	)
-	group.GET("", handlers.mcp.ServeAggregate)
-	group.POST("", handlers.mcp.ServeAggregate)
-	group.Any("/:binding_id/*path", handlers.mcp.Serve)
-	group.Any("/:binding_id", handlers.mcp.Serve)
+	group.GET("", aggregate)
+	group.POST("", aggregate)
+	// These are the methods of the protocol. Others must not reach an upstream server: it
+	// could answer TRACE with the credentials that the gateway sent.
+	for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodDelete} {
+		group.Handle(method, "/:binding_id", binding)
+		group.Handle(method, "/:binding_id/*path", binding)
+	}
 }
 
-func sliceContains(s []string, v string) bool {
-	for _, item := range s {
-		if item == v {
-			return true
-		}
+// authenticateMCP returns the authentication for MCP: by API key, OAuth or both.
+func authenticateMCP(engine *gin.Engine, deps Dependencies) gin.HandlerFunc {
+	settings := deps.Config.MCP
+	if !slices.Contains(settings.Auth, "oauth") || settings.OAuth.ResourceURI == "" {
+		return middleware.Auth(deps.Runtime, deps.Persistence.evaluation, deps.AuthCache, deps.VirtualKeyCache, deps.Logger, nil)
 	}
-	return false
-}
-
-func metadataURLFor(resourceURI string) string {
-	base := strings.TrimRight(resourceURI, "/")
-	if i := strings.LastIndex(base, "/"); i > strings.Index(base, "://")+2 {
-		base = base[:i]
+	var apiKeys middleware.Authenticate
+	if slices.Contains(settings.Auth, "api_key") {
+		apiKeys = middleware.Authenticator(deps.Runtime, deps.Persistence.evaluation, deps.AuthCache, deps.VirtualKeyCache, deps.Logger, nil)
 	}
-	return base + "/.well-known/oauth-protected-resource"
+	server := mcp.NewResourceServer(mcp.OAuthConfig{
+		ResourceURI:          settings.OAuth.ResourceURI,
+		AuthorizationServers: settings.OAuth.AuthorizationServers,
+		JWKSCacheTTL:         settings.OAuth.JWKSCacheTTL,
+	}, nil)
+	metadata := func(c *gin.Context) {
+		c.JSON(http.StatusOK, server.ProtectedResourceMetadata(c.Param("binding_id")))
+	}
+	engine.GET(mcp.MetadataPath, metadata)
+	engine.GET(mcp.MetadataPath+"/mcp/:binding_id", metadata)
+	return middleware.MCPOAuth(server, apiKeys)
 }

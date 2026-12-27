@@ -1,5 +1,5 @@
 site_name: Polaris
-site_description: A stateless, config-driven, multi-modality AI gateway.
+site_description: A self-hosted, project-scoped, multi-provider AI gateway.
 site_url: https://jiacheng2004.github.io/Polaris/
 repo_url: https://github.com/JiaCheng2004/Polaris
 repo_name: JiaCheng2004/Polaris
@@ -7,30 +7,42 @@ edit_uri: edit/main/docs/
 
 theme:
   name: material
+  logo: assets/logo.svg
+  favicon: assets/logo.svg
+  icon:
+    repo: fontawesome/brands/github
   palette:
     - media: "(prefers-color-scheme: light)"
       scheme: default
-      primary: indigo
+      primary: custom
+      accent: blue
       toggle:
         icon: material/weather-night
         name: Switch to dark mode
     - media: "(prefers-color-scheme: dark)"
       scheme: slate
-      primary: indigo
+      primary: custom
+      accent: blue
       toggle:
         icon: material/weather-sunny
         name: Switch to light mode
   features:
+    - navigation.tabs
     - navigation.sections
     - navigation.top
     - navigation.tracking
+    - navigation.footer
+    - toc.follow
+    - content.action.edit
     - content.code.copy
     - search.suggest
     - search.highlight
 
-# Material for MkDocs is in maintenance mode; its successor is Zensical, which
-# reads mkdocs.yml natively. Stay on the 9.7.x line and avoid Insiders-only
-# features so the eventual migration is mechanical.
+extra_css:
+  - assets/site.css
+
+# The support of Material for MkDocs ends in May 2027. Its successor Zensical reads
+# this file, so use nothing here that Zensical does not know.
 plugins:
   - search
 
@@ -38,10 +50,17 @@ markdown_extensions:
   - admonition
   - tables
   - attr_list
+  - md_in_html
   - pymdownx.highlight:
       anchor_linenums: true
   - pymdownx.inlinehilite
-  - pymdownx.superfences
+  - pymdownx.quotes: # > [!NOTE], as on GitHub
+      callouts: true
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
   - toc:
       permalink: true
 
@@ -49,28 +68,29 @@ exclude_docs: |
   internal/
 
 nav:
-  - Home: index.md
-  - Getting Started:
+  - Home:
+      - Welcome: index.md
+      - Project Status: PROJECT_STATUS.md
+      - Product Scope: PRODUCT_SCOPE.md
+  - Applications:
+      - API Reference: API_REFERENCE.md
+      - Integration Recipes: INTEGRATION_RECIPES.md
+      - MCP: MCP.md
+  - Operators:
       - Configuration: CONFIGURATION.md
       - Authentication: AUTHENTICATION.md
-      - Integration Recipes: INTEGRATION_RECIPES.md
-  - Guides:
-      - Guardrails: GUARDRAILS.md
-      - Semantic Cache: SEMANTIC_CACHE.md
-      - MCP Gateway: MCP.md
       - Providers: PROVIDERS.md
-      - Pricing: PRICING.md
-  - Reference:
-      - API Reference: API_REFERENCE.md
-      - Architecture: ARCHITECTURE.md
-      - Provider Validation: PROVIDER_VALIDATION.md
-  - Operations:
+      - Prices and Budgets: PRICING.md
+      - Guardrails: GUARDRAILS.md
+      - Response Caches: SEMANTIC_CACHE.md
       - Console: CONSOLE.md
-      - Load Testing: LOAD_TESTING.md
-      - Benchmarks: benchmarks.md
-  - Contributing:
+  - Contributors:
       - Contributing: CONTRIBUTING.md
       - Adding a Provider: ADDING_PROVIDER.md
+      - Provider Validation: PROVIDER_VALIDATION.md
+      - Load Testing: LOAD_TESTING.md
+      - Release Runbook: RELEASE_RUNBOOK.md
+      - Architecture: ARCHITECTURE.md
       - Architecture Decisions:
           - Overview: adr/README.md
           - 1. Stateless & config-driven: adr/0001-stateless-config-driven.md
@@ -78,5 +98,10 @@ nav:
           - 3. Wire compatibility: adr/0003-wire-compatibility.md
           - 4. Reliability & frontier features: adr/0004-reliability-and-frontier-features.md
           - 5. Apache-2.0 license: adr/0005-apache-2-license.md
-  - Release:
-      - Release Runbook: RELEASE_RUNBOOK.md
+          - 6. Canonical interactions: adr/0006-canonical-interactions.md
+          - 7. PostgreSQL authority: adr/0007-postgres-authority.md
+          - 8. Tenant admission: adr/0008-tenant-admission.md
+          - 9. Provider certification: adr/0009-provider-certification.md
+          - 10. Pre-1.0 scope reset: adr/0010-pre1-scope-reset.md
+          - 11. Production topology: adr/0011-production-topology.md
+          - 12. Configuration v3: adr/0012-config-v3.md

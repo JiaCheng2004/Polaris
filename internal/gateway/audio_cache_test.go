@@ -17,9 +17,7 @@ import (
 	"github.com/JiaCheng2004/Polaris/internal/config"
 	"github.com/JiaCheng2004/Polaris/internal/gateway/middleware"
 	"github.com/JiaCheng2004/Polaris/internal/modality"
-	"github.com/JiaCheng2004/Polaris/internal/provider"
 	"github.com/JiaCheng2004/Polaris/internal/store"
-	"github.com/JiaCheng2004/Polaris/internal/store/cache"
 	"github.com/gorilla/websocket"
 )
 
@@ -35,7 +33,7 @@ func TestAudioSessionLifecycleOpenAI(t *testing.T) {
 				"id":"chatcmpl-audio",
 				"object":"chat.completion",
 				"created":1744329600,
-				"model":"gpt-4o",
+				"model":"gpt-6.2-sol",
 				"choices":[{"index":0,"message":{"role":"assistant","content":"Hello from audio"},"finish_reason":"stop"}],
 				"usage":{"prompt_tokens":11,"completion_tokens":7,"total_tokens":18}
 			}`))
@@ -62,11 +60,11 @@ func TestAudioSessionLifecycleOpenAI(t *testing.T) {
 		BaseURL: upstream.URL + "/v1",
 		Timeout: time.Second,
 		Models: map[string]config.ModelConfig{
-			"gpt-4o": {
+			"gpt-6.2-sol": {
 				Modality:     modality.ModalityChat,
 				Capabilities: []modality.Capability{modality.CapabilityStreaming, modality.CapabilityJSONMode},
 			},
-			"tts-1": {
+			"speech-model": {
 				Modality:     modality.ModalityVoice,
 				Capabilities: []modality.Capability{modality.CapabilityTTS},
 				Voices:       []string{"nova"},
@@ -76,49 +74,36 @@ func TestAudioSessionLifecycleOpenAI(t *testing.T) {
 				Capabilities: []modality.Capability{modality.CapabilitySTT},
 				Formats:      []string{"wav"},
 			},
-			"gpt-4o-audio": {
+			"gpt-realtime-2.1": {
 				Modality:     modality.ModalityAudio,
 				Capabilities: []modality.Capability{modality.CapabilityAudioInput, modality.CapabilityAudioOutput},
 				Voices:       []string{"nova"},
 				SessionTTL:   2 * time.Minute,
 				AudioPipeline: config.AudioPipelineConfig{
-					ChatModel: "openai/gpt-4o",
+					ChatModel: "openai/gpt-6.2-sol",
 					STTModel:  "openai/whisper-1",
-					TTSModel:  "openai/tts-1",
+					TTSModel:  "openai/speech-model",
 				},
 			},
 		},
 	}
 	cfg.Routing.Aliases = map[string]string{
-		"default-audio": "openai/gpt-4o-audio",
+		"default-realtime": "openai/gpt-realtime-2.1",
 	}
 
 	sqliteStore := testSQLiteStore(t)
-	registry, warnings, err := provider.New(cfg)
-	if err != nil {
-		t.Fatalf("provider.New() error = %v", err)
-	}
-	if len(warnings) != 0 {
-		t.Fatalf("expected no registry warnings, got %v", warnings)
-	}
 	requestLogger := store.NewAsyncRequestLogger(sqliteStore, slog.New(slog.NewTextHandler(io.Discard, nil)), store.NewLoggerConfig(10, 5*time.Millisecond))
 
-	engine, err := NewEngine(Dependencies{
+	engine := newGateway(t, Dependencies{
 		Config:        cfg,
-		Logger:        slog.New(slog.NewTextHandler(io.Discard, nil)),
-		Store:         sqliteStore,
-		Cache:         cache.NewMemory(),
-		Registry:      registry,
+		Persistence:   NewEvaluationPersistence(sqliteStore),
 		RequestLogger: requestLogger,
 	})
-	if err != nil {
-		t.Fatalf("NewEngine() error = %v", err)
-	}
 	server := httptest.NewServer(engine)
 	defer server.Close()
 
-	reqBody := strings.NewReader(`{"model":"default-audio","voice":"nova"}`)
-	req, err := http.NewRequest(http.MethodPost, server.URL+"/v1/audio/sessions", reqBody)
+	reqBody := strings.NewReader(`{"model":"default-realtime","voice":"nova"}`)
+	req, err := http.NewRequest(http.MethodPost, server.URL+"/v1/realtime/sessions", reqBody)
 	if err != nil {
 		t.Fatalf("NewRequest() error = %v", err)
 	}
@@ -140,13 +125,14 @@ func TestAudioSessionLifecycleOpenAI(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&session); err != nil {
 		t.Fatalf("decode audio session: %v", err)
 	}
-	if session.ID == "" || session.ClientSecret == "" || !strings.HasPrefix(session.WebSocketURL, "ws://") {
+	if session.ID == "" || session.ClientSecret == "" || !strings.HasPrefix(session.WebSocketURL, "/v1/realtime/sessions/") {
 		t.Fatalf("unexpected session descriptor %#v", session)
 	}
 
 	headers := http.Header{}
 	headers.Set("Authorization", "Bearer "+session.ClientSecret)
-	conn, _, err := websocket.DefaultDialer.Dial(session.WebSocketURL, headers)
+	websocketURL := strings.Replace(server.URL, "http://", "ws://", 1) + session.WebSocketURL
+	conn, _, err := websocket.DefaultDialer.Dial(websocketURL, headers)
 	if err != nil {
 		t.Fatalf("Dial() error = %v", err)
 	}
@@ -199,7 +185,8 @@ func TestAudioSessionLifecycleOpenAI(t *testing.T) {
 	if audioEvent.Audio == "" {
 		t.Fatalf("expected audio delta payload, got %#v", audioEvent)
 	}
-	if payload, err := base64.StdEncoding.DecodeString(audioEvent.Audio); err != nil || !bytes.Equal(payload, []byte{0x00, 0x01, 0x00, 0x02}) {
+	// The provider speaks with 24,000 samples a second, the session with 16,000.
+	if payload, err := base64.StdEncoding.DecodeString(audioEvent.Audio); err != nil || !bytes.Equal(payload, []byte{0x80, 0x01}) {
 		t.Fatalf("unexpected audio payload %q err=%v", audioEvent.Audio, err)
 	}
 	completed := seen[modality.AudioServerEventResponseCompleted]
@@ -261,7 +248,7 @@ func TestAudioSessionLifecycleOpenAI(t *testing.T) {
 			t.Fatalf("decode usage response: %v", err)
 		}
 		_ = usageResp.Body.Close()
-		if usage.TotalRequests == 1 && usage.TotalTokens == 18 && len(usage.ByModel) == 1 && usage.ByModel[0].Model == "openai/gpt-4o-audio" {
+		if usage.TotalRequests == 1 && usage.TotalTokens == 18 && len(usage.ByModel) == 1 && usage.ByModel[0].Model == "openai/gpt-realtime-2.1" {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -276,7 +263,7 @@ func TestAudioSessionLifecycleOpenAI(t *testing.T) {
 	if usage.TotalRequests != 1 || usage.TotalTokens != 18 {
 		t.Fatalf("unexpected usage response %#v", usage)
 	}
-	if len(usage.ByModel) != 1 || usage.ByModel[0].Model != "openai/gpt-4o-audio" {
+	if len(usage.ByModel) != 1 || usage.ByModel[0].Model != "openai/gpt-realtime-2.1" {
 		t.Fatalf("unexpected audio usage by_model %#v", usage.ByModel)
 	}
 }
@@ -329,12 +316,12 @@ func TestAudioSessionCreateRejectsUnsupportedTurnModeForByteDance(t *testing.T) 
 		},
 	}
 	cfg.Routing.Aliases = map[string]string{
-		"default-audio": "bytedance/doubao-audio",
+		"default-realtime": "bytedance/doubao-audio",
 	}
 
-	engine := newTestEngine(t, cfg)
-	req := httptest.NewRequest(http.MethodPost, "/v1/audio/sessions", strings.NewReader(`{
-		"model":"default-audio",
+	engine := newGateway(t, Dependencies{Config: cfg})
+	req := httptest.NewRequest(http.MethodPost, "/v1/realtime/sessions", strings.NewReader(`{
+		"model":"default-realtime",
 		"voice":"zh_female_vv_uranus_bigtts",
 		"turn_detection":{"mode":"server_vad"}
 	}`))
@@ -381,12 +368,12 @@ func TestAudioSessionCreateAcceptsServerVADForByteDanceRealtime(t *testing.T) {
 		},
 	}
 	cfg.Routing.Aliases = map[string]string{
-		"default-audio": "bytedance/doubao-audio",
+		"default-realtime": "bytedance/doubao-audio",
 	}
 
-	engine := newTestEngine(t, cfg)
-	req := httptest.NewRequest(http.MethodPost, "/v1/audio/sessions", strings.NewReader(`{
-		"model":"default-audio",
+	engine := newGateway(t, Dependencies{Config: cfg})
+	req := httptest.NewRequest(http.MethodPost, "/v1/realtime/sessions", strings.NewReader(`{
+		"model":"default-realtime",
 		"voice":"zh_female_vv_jupiter_bigtts",
 		"turn_detection":{"mode":"server_vad"}
 	}`))
@@ -426,6 +413,7 @@ func TestEmbeddingsEndpointUsesResponseCache(t *testing.T) {
 	}}
 	cfg.Cache.ResponseCache.Enabled = true
 	cfg.Cache.ResponseCache.TTL = time.Hour
+	cfg.Cache.ResponseCache.MaxEntriesPerModel = 10
 	cfg.Routing.Aliases = map[string]string{
 		"default-embed": "openai/text-embedding-3-small",
 	}
@@ -441,7 +429,7 @@ func TestEmbeddingsEndpointUsesResponseCache(t *testing.T) {
 		},
 	}
 
-	engine := newTestEngine(t, cfg)
+	engine := newGateway(t, Dependencies{Config: cfg})
 	body := `{"model":"default-embed","input":"cache me"}`
 	for i, want := range []string{"miss", "hit"} {
 		req := httptest.NewRequest(http.MethodPost, "/v1/embeddings", strings.NewReader(body))
@@ -478,7 +466,7 @@ func TestChatCompletionUsesSemanticResponseCache(t *testing.T) {
 			"id":"chatcmpl-cache",
 			"object":"chat.completion",
 			"created":1744329600,
-			"model":"gpt-4o",
+			"model":"gpt-6.2-sol",
 			"choices":[{"index":0,"message":{"role":"assistant","content":"Cached hello"},"finish_reason":"stop"}],
 			"usage":{"prompt_tokens":9,"completion_tokens":4,"total_tokens":13}
 		}`))
@@ -499,10 +487,10 @@ func TestChatCompletionUsesSemanticResponseCache(t *testing.T) {
 	cfg.Cache.ResponseCache.MaxEntriesPerModel = 10
 	enableSemanticCacheForTest(cfg)
 
-	engine := newTestEngine(t, cfg)
+	engine := newGateway(t, Dependencies{Config: cfg})
 	requests := []string{
-		`{"model":"default-chat","messages":[{"role":"user","content":"Hello, Polaris!"}]}`,
-		`{"model":"default-chat","messages":[{"role":"user","content":"hello polaris"}]}`,
+		`{"model":"default-chat","temperature":0,"messages":[{"role":"user","content":"Hello, Polaris!"}]}`,
+		`{"model":"default-chat","temperature":0,"messages":[{"role":"user","content":"hello polaris"}]}`,
 	}
 	for i, body := range requests {
 		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))

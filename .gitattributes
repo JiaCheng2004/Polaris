@@ -1,0 +1,19 @@
+* text=auto eol=lf
+
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+
+go.sum linguist-generated=true
+**/package-lock.json linguist-generated=true
+sdk/typescript/src/generated/** linguist-generated=true
+**/*.pb.go linguist-generated=true
+LICENSES/** linguist-vendored=true
+**/THIRD_PARTY_NOTICES.txt linguist-vendored=true

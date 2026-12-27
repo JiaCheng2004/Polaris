@@ -1,85 +1,113 @@
-// Package store defines Polaris's persistence contract (the Store interface and
-// its role interfaces), the data models, the never-block async request/audit
-// loggers, and small in-memory helpers such as the generic TTL cache.
 package store
 
 import (
+	"container/list"
 	"sync"
 	"time"
 )
 
-// TTLCache is a concurrency-safe, size-agnostic in-memory cache with a fixed
-// per-entry TTL and value (copy) semantics. It single-sources the small caches
-// used by the auth middleware (API keys, virtual keys) and control-plane lookups.
-// A nil *TTLCache is a valid no-op cache.
+const ttlCacheEntries = 4096
+
+// TTLCache keeps values in the process for a limited time. When it is full, it forgets
+// the one that has not been used for the longest time.
 type TTLCache[T any] struct {
 	ttl   time.Duration
-	mu    sync.RWMutex
-	items map[string]ttlEntry[T]
+	limit int
+
+	mu      sync.Mutex
+	entries map[string]*list.Element // of used
+	used    *list.List               // cachedValue[T], the last used one first
+	clears  int
 }
 
-type ttlEntry[T any] struct {
+type cachedValue[T any] struct {
+	key       string
 	value     T
 	expiresAt time.Time
 }
 
-// NewTTLCache builds a cache with the given TTL (defaulting to 60s when <= 0).
+// NewTTLCache returns a cache for 4096 values.
 func NewTTLCache[T any](ttl time.Duration) *TTLCache[T] {
-	if ttl <= 0 {
-		ttl = 60 * time.Second
-	}
-	return &TTLCache[T]{
-		ttl:   ttl,
-		items: make(map[string]ttlEntry[T]),
-	}
+	return newTTLCache[T](ttl, ttlCacheEntries)
 }
 
-// Get returns the value for key and whether it was present and unexpired. An
-// expired entry is evicted on read.
+func newTTLCache[T any](ttl time.Duration, limit int) *TTLCache[T] {
+	return &TTLCache[T]{ttl: ttl, limit: limit, entries: map[string]*list.Element{}, used: list.New()}
+}
+
 func (c *TTLCache[T]) Get(key string) (T, bool) {
-	var zero T
-	if c == nil || key == "" {
-		return zero, false
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.get(key)
+}
+
+func (c *TTLCache[T]) Set(key string, value T) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.set(key, value)
+}
+
+// Load returns the value from the cache or else from load. A value that was loaded while
+// the cache was cleared can be out of date and is not kept.
+func (c *TTLCache[T]) Load(key string, load func() (T, error)) (T, error) {
+	c.mu.Lock()
+	value, ok := c.get(key)
+	clears := c.clears
+	c.mu.Unlock()
+	if ok {
+		return value, nil
 	}
-	c.mu.RLock()
-	entry, ok := c.items[key]
-	c.mu.RUnlock()
-	if !ok {
-		return zero, false
+	value, err := load()
+	if err != nil {
+		var none T
+		return none, err
 	}
-	if time.Now().After(entry.expiresAt) {
-		c.Delete(key)
-		return zero, false
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.clears == clears {
+		c.set(key, value)
 	}
+	return value, nil
+}
+
+func (c *TTLCache[T]) Delete(key string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.remove(c.entries[key])
+}
+
+func (c *TTLCache[T]) Clear() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	clear(c.entries)
+	c.used.Init()
+	c.clears++
+}
+
+func (c *TTLCache[T]) get(key string) (value T, ok bool) {
+	element := c.entries[key]
+	if element == nil {
+		return value, false
+	}
+	entry := element.Value.(cachedValue[T])
+	if !time.Now().Before(entry.expiresAt) {
+		c.remove(element)
+		return value, false
+	}
+	c.used.MoveToFront(element)
 	return entry.value, true
 }
 
-// Set stores value under key with a fresh TTL.
-func (c *TTLCache[T]) Set(key string, value T) {
-	if c == nil || key == "" {
-		return
+func (c *TTLCache[T]) set(key string, value T) {
+	c.remove(c.entries[key])
+	c.entries[key] = c.used.PushFront(cachedValue[T]{key, value, time.Now().Add(c.ttl)})
+	if len(c.entries) > c.limit {
+		c.remove(c.used.Back())
 	}
-	c.mu.Lock()
-	c.items[key] = ttlEntry[T]{value: value, expiresAt: time.Now().Add(c.ttl)}
-	c.mu.Unlock()
 }
 
-// Delete removes key.
-func (c *TTLCache[T]) Delete(key string) {
-	if c == nil || key == "" {
-		return
+func (c *TTLCache[T]) remove(element *list.Element) {
+	if element != nil {
+		delete(c.entries, c.used.Remove(element).(cachedValue[T]).key)
 	}
-	c.mu.Lock()
-	delete(c.items, key)
-	c.mu.Unlock()
-}
-
-// Clear removes all entries.
-func (c *TTLCache[T]) Clear() {
-	if c == nil {
-		return
-	}
-	c.mu.Lock()
-	clear(c.items)
-	c.mu.Unlock()
 }

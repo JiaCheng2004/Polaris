@@ -1,230 +1,201 @@
 package google
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/JiaCheng2004/Polaris/internal/apierror"
+	"github.com/JiaCheng2004/Polaris/internal/execution"
 	"github.com/JiaCheng2004/Polaris/internal/modality"
+	"github.com/JiaCheng2004/Polaris/internal/provider/common/multipartstream"
+	"github.com/JiaCheng2004/Polaris/internal/provider/core"
+	"github.com/JiaCheng2004/Polaris/internal/transport"
 )
 
+const (
+	maxFileResponseBytes = 1 << 20
+	maxFilePollInterval  = 5 * time.Second
+)
+
+// FilesAdapter stores files with Google, which deletes them after two days.
 type FilesAdapter struct {
-	client   *Client
-	provider string
+	client       *Client
+	pollInterval time.Duration // before the first look at a file in processing
 }
 
-func NewFilesAdapter(client *Client, provider string) *FilesAdapter {
-	return &FilesAdapter{client: client, provider: provider}
+func NewFilesAdapter(client *Client) *FilesAdapter {
+	return &FilesAdapter{client: client, pollInterval: 500 * time.Millisecond}
 }
 
-func (a *FilesAdapter) Upload(ctx context.Context, req *modality.FileUploadRequest) (*modality.ProviderFileHandle, error) {
-	if req == nil || req.Body == nil {
-		return nil, apierror.NewError(http.StatusBadRequest, "invalid_request_error", "missing_file", "file", "File body is required.")
-	}
-	data, err := io.ReadAll(req.Body)
-	if err != nil {
-		return nil, fmt.Errorf("read google file body: %w", err)
-	}
-	filename := strings.TrimSpace(req.Filename)
-	if filename == "" {
-		filename = "file"
-	}
-	mimeType := strings.TrimSpace(req.MimeType)
-	if mimeType == "" {
-		mimeType = "application/octet-stream"
-	}
+type file struct {
+	Name           string    `json:"name"`
+	URI            string    `json:"uri"`
+	MediaType      string    `json:"mimeType"`
+	ExpirationTime time.Time `json:"expirationTime"`
+	State          string    `json:"state"`
+}
 
-	uploadURL, err := a.startResumableUpload(ctx, filename, mimeType, int64(len(data)))
-	if err != nil {
-		return nil, err
+// Materialize uploads a stored file and returns once Google can use it.
+func (a *FilesAdapter) Materialize(ctx context.Context, req *modality.FileMaterializeRequest) (*modality.ProviderFileHandle, error) {
+	if req.Size < 0 {
+		return nil, apierror.InvalidRequest("invalid_file_size", "file", "File size must not be negative.")
 	}
-	response, err := a.finalizeResumableUpload(ctx, uploadURL, data)
+	maxBytes := multipartstream.Limit(req.MaxBytes)
+	if req.Size > maxBytes {
+		return nil, apierror.NewError(http.StatusRequestEntityTooLarge, "invalid_request_error", "file_too_large", "file", fmt.Sprintf("File exceeds the maximum size of %d bytes.", maxBytes))
+	}
+	mediaType, err := multipartstream.MediaType(req.MimeType)
 	if err != nil {
 		return nil, err
 	}
-	return response.handle(a.provider, req.Purpose, mimeType, int64(len(data))), nil
-}
 
-func (a *FilesAdapter) Get(ctx context.Context, providerFileID string) (*modality.ProviderFileHandle, error) {
-	name := googleFileName(providerFileID)
-	if name == "" {
-		return nil, apierror.NewError(http.StatusBadRequest, "invalid_request_error", "missing_file_id", "file_id", "Provider file id is required.")
+	uploadCtx, release, err := execution.ReserveOutboundAttempts(ctx, 2)
+	if err != nil {
+		return nil, apierror.ProviderTransportError(err, providerName)
 	}
-	var response googleFileEnvelope
-	if err := a.jsonRequest(ctx, http.MethodGet, "/v1beta/"+name, nil, &response); err != nil {
+	defer release()
+	uploadURL, err := a.startUpload(uploadCtx, multipartstream.Filename(req.Filename), mediaType, req.Size)
+	if err != nil {
 		return nil, err
 	}
-	return response.handle(a.provider, modality.FilePurposeUserData, "", 0), nil
+	body := multipartstream.NewBoundedReader(uploadCtx, req.Body, req.Size, maxBytes)
+	uploaded, err := a.finishUpload(uploadCtx, uploadURL, body, req.Size, mediaType)
+	if err != nil {
+		return nil, err
+	}
+	handle := &modality.ProviderFileHandle{
+		ProviderFileID: core.FirstNonEmpty(uploaded.URI, uploaded.Name),
+		MimeType:       core.FirstNonEmpty(uploaded.MediaType, mediaType),
+	}
+	if !uploaded.ExpirationTime.IsZero() {
+		handle.ExpiresAt = new(uploaded.ExpirationTime.UTC())
+	}
+	return handle, a.awaitProcessing(ctx, uploaded)
 }
 
 func (a *FilesAdapter) Delete(ctx context.Context, providerFileID string) error {
-	name := googleFileName(providerFileID)
+	name := resourceName(providerFileID)
 	if name == "" {
-		return apierror.NewError(http.StatusBadRequest, "invalid_request_error", "missing_file_id", "file_id", "Provider file id is required.")
+		return apierror.InvalidRequest("missing_file_id", "file_id", "Provider file id is required.")
 	}
-	return a.jsonRequest(ctx, http.MethodDelete, "/v1beta/"+name, nil, nil)
+	return a.client.JSON(ctx, http.MethodDelete, "/v1beta/"+name, nil, nil, transport.WithMissingOK())
 }
 
-func (a *FilesAdapter) Materialize(ctx context.Context, req *modality.FileMaterializeRequest) (*modality.ProviderFileHandle, error) {
-	if req == nil || len(req.InlineSrc) == 0 {
-		return nil, apierror.NewError(http.StatusBadRequest, "invalid_request_error", "missing_file_bytes", "file", "Google file materialization requires file bytes.")
+// startUpload returns the URL that takes the content.
+func (a *FilesAdapter) startUpload(ctx context.Context, filename, mediaType string, size int64) (string, error) {
+	headers := map[string]string{
+		"X-Goog-Upload-Protocol":            "resumable",
+		"X-Goog-Upload-Command":             "start",
+		"X-Goog-Upload-Header-Content-Type": mediaType,
 	}
-	return a.Upload(ctx, &modality.FileUploadRequest{
-		Body:     bytes.NewReader(req.InlineSrc),
-		Size:     req.Size,
-		Filename: req.Filename,
-		MimeType: req.MimeType,
-		Purpose:  req.Purpose,
-	})
-}
-
-type googleFileEnvelope struct {
-	File googleFile `json:"file"`
-}
-
-type googleFile struct {
-	Name           string `json:"name"`
-	URI            string `json:"uri"`
-	MimeType       string `json:"mimeType"`
-	SizeBytes      string `json:"sizeBytes"`
-	CreateTime     string `json:"createTime"`
-	ExpirationTime string `json:"expirationTime"`
-}
-
-func (e googleFileEnvelope) handle(provider string, fallbackPurpose modality.FilePurpose, fallbackMime string, fallbackSize int64) *modality.ProviderFileHandle {
-	size := fallbackSize
-	if parsed, err := strconv.ParseInt(e.File.SizeBytes, 10, 64); err == nil && parsed > 0 {
-		size = parsed
+	if size > 0 {
+		headers["X-Goog-Upload-Header-Content-Length"] = strconv.FormatInt(size, 10)
 	}
-	createdAt := time.Now().UTC()
-	if parsed, err := time.Parse(time.RFC3339, e.File.CreateTime); err == nil {
-		createdAt = parsed.UTC()
-	}
-	var expiresAt *time.Time
-	if parsed, err := time.Parse(time.RFC3339, e.File.ExpirationTime); err == nil {
-		value := parsed.UTC()
-		expiresAt = &value
-	}
-	return &modality.ProviderFileHandle{
-		Provider:       provider,
-		ProviderFileID: firstNonEmpty(e.File.URI, e.File.Name),
-		Purpose:        fallbackPurpose,
-		SizeBytes:      size,
-		MimeType:       firstNonEmpty(e.File.MimeType, fallbackMime),
-		ExpiresAt:      expiresAt,
-		CreatedAt:      createdAt,
-	}
-}
-
-func (a *FilesAdapter) startResumableUpload(ctx context.Context, filename string, mimeType string, size int64) (string, error) {
-	payload, err := json.Marshal(map[string]any{"file": map[string]any{"display_name": filename}})
+	metadata := map[string]any{"file": map[string]string{"displayName": filename}}
+	resp, err := a.client.Send(ctx, http.MethodPost, "/upload/v1beta/files", metadata,
+		transport.WithQuery(url.Values{"uploadType": {"resumable"}}), transport.WithHeaders(headers))
 	if err != nil {
-		return "", fmt.Errorf("marshal google file metadata: %w", err)
+		return "", err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.client.baseURL+"/upload/v1beta/files?uploadType=resumable", bytes.NewReader(payload))
-	if err != nil {
-		return "", fmt.Errorf("build google file upload request: %w", err)
-	}
-	req.Header.Set("x-goog-api-key", a.client.apiKey)
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Goog-Upload-Protocol", "resumable")
-	req.Header.Set("X-Goog-Upload-Command", "start")
-	req.Header.Set("X-Goog-Upload-Header-Content-Length", strconv.FormatInt(size, 10))
-	req.Header.Set("X-Goog-Upload-Header-Content-Type", mimeType)
-
-	resp, err := a.client.httpClient.Do(req)
-	if err != nil {
-		return "", apierror.ProviderTransportError(err, "Google")
-	}
-	defer func() {
-		_ = resp.Body.Close()
-	}()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= http.StatusBadRequest {
-		return "", a.client.apiError(resp)
+		return "", a.client.ResponseError(resp)
 	}
 	uploadURL := strings.TrimSpace(resp.Header.Get("X-Goog-Upload-URL"))
 	if uploadURL == "" {
-		return "", apierror.NewError(http.StatusBadGateway, "provider_error", "provider_invalid_response", "", "Google did not return a resumable upload URL.")
+		missing := apierror.InvalidResponse(providerName + " did not return an upload URL.")
+		transport.MarkProviderResponseFailure(resp.Body, missing)
+		return "", missing
 	}
 	return uploadURL, nil
 }
 
-func (a *FilesAdapter) finalizeResumableUpload(ctx context.Context, uploadURL string, data []byte) (googleFileEnvelope, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, uploadURL, bytes.NewReader(data))
+func (a *FilesAdapter) finishUpload(ctx context.Context, uploadURL string, body *multipartstream.BoundedReader, size int64, mediaType string) (*file, error) {
+	// The upload URL is a capability of its own, so the request carries no API key.
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, uploadURL, body)
 	if err != nil {
-		return googleFileEnvelope{}, fmt.Errorf("build google file upload finalize request: %w", err)
+		return nil, apierror.InvalidResponse(providerName + " returned an invalid upload URL.")
 	}
-	req.Header.Set("Content-Length", strconv.Itoa(len(data)))
+	if size > 0 {
+		req.ContentLength = size
+	}
+	req.Header.Set("Content-Type", mediaType)
 	req.Header.Set("X-Goog-Upload-Offset", "0")
 	req.Header.Set("X-Goog-Upload-Command", "upload, finalize")
 
-	resp, err := a.client.httpClient.Do(req)
-	if err != nil {
-		return googleFileEnvelope{}, apierror.ProviderTransportError(err, "Google")
+	resp, requestErr := transport.DoLongBody(a.client.HTTPClient(), req)
+	if sourceErr := body.TerminalError(); sourceErr != nil {
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		return nil, sourceErr
 	}
-	defer func() {
-		_ = resp.Body.Close()
-	}()
-	if resp.StatusCode >= http.StatusBadRequest {
-		return googleFileEnvelope{}, a.client.apiError(resp)
+	if requestErr != nil {
+		return nil, apierror.ProviderTransportError(requestErr, providerName)
 	}
-	var response googleFileEnvelope
-	if err := json.NewDecoder(resp.Body).Decode(&response); err != nil {
-		return googleFileEnvelope{}, apierror.NewError(http.StatusBadGateway, "provider_error", "provider_invalid_response", "", "Google returned an invalid file response.")
+	if resp.StatusCode < http.StatusBadRequest {
+		if err := body.Finalize(); err != nil {
+			_ = resp.Body.Close()
+			return nil, err
+		}
 	}
-	return response, nil
+	var response struct {
+		File file `json:"file"`
+	}
+	if err := a.client.ReadJSON(resp, maxFileResponseBytes, &response, func() error {
+		if resourceName(core.FirstNonEmpty(response.File.Name, response.File.URI)) == "" {
+			return apierror.InvalidResponse(providerName + " returned a file without an identifier.")
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return &response.File, nil
 }
 
-func (a *FilesAdapter) jsonRequest(ctx context.Context, method string, path string, body any, out any) error {
-	var reader io.Reader
-	if body != nil {
-		payload, err := json.Marshal(body)
-		if err != nil {
-			return fmt.Errorf("marshal google files request: %w", err)
+// awaitProcessing returns once the file is ready. Google extracts frames and
+// sound from recordings first, and refuses requests that refer to them earlier.
+func (a *FilesAdapter) awaitProcessing(ctx context.Context, uploaded *file) error {
+	name := resourceName(core.FirstNonEmpty(uploaded.Name, uploaded.URI))
+	for interval := a.pollInterval; uploaded.State == "PROCESSING"; interval = min(2*interval, maxFilePollInterval) {
+		select {
+		case <-ctx.Done():
+			return apierror.ProviderTransportError(ctx.Err(), providerName)
+		case <-time.After(interval):
 		}
-		reader = bytes.NewReader(payload)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, a.client.baseURL+path, reader)
-	if err != nil {
-		return fmt.Errorf("build google files request: %w", err)
-	}
-	req.Header.Set("x-goog-api-key", a.client.apiKey)
-	req.Header.Set("Accept", "application/json")
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	resp, err := a.client.httpClient.Do(req)
-	if err != nil {
-		return apierror.ProviderTransportError(err, "Google")
-	}
-	defer func() {
-		_ = resp.Body.Close()
-	}()
-	if resp.StatusCode >= http.StatusBadRequest {
-		return a.client.apiError(resp)
-	}
-	if out != nil {
-		if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
-			return apierror.NewError(http.StatusBadGateway, "provider_error", "provider_invalid_response", "", "Google returned an invalid file response.")
+		if err := a.refresh(ctx, name, uploaded); err != nil {
+			return err
 		}
+	}
+	if uploaded.State == "FAILED" {
+		return apierror.InvalidRequest("file_processing_failed", "file_id", "Google could not process the file.")
 	}
 	return nil
 }
 
-func googleFileName(providerFileID string) string {
-	trimmed := strings.TrimSpace(providerFileID)
-	if strings.HasPrefix(trimmed, "files/") {
-		return trimmed
+// refresh does not count as an attempt at the client's request, whose deadline
+// limits the number of calls.
+func (a *FilesAdapter) refresh(ctx context.Context, name string, uploaded *file) error {
+	ctx, cancel := execution.WithChildScope(ctx)
+	defer cancel()
+	var current file
+	if err := a.client.JSON(ctx, http.MethodGet, "/v1beta/"+name, nil, &current, transport.WithMaxResponseBytes(maxFileResponseBytes)); err != nil {
+		return err
 	}
-	if idx := strings.LastIndex(trimmed, "/files/"); idx >= 0 {
-		return trimmed[idx+1:]
+	uploaded.State = current.State
+	return nil
+}
+
+// resourceName returns the files/{id} part of a file's name or URI.
+func resourceName(fileID string) string {
+	fileID = strings.TrimSpace(fileID)
+	if index := strings.LastIndex(fileID, "files/"); index > 0 && fileID[index-1] == '/' {
+		return fileID[index:]
 	}
-	return trimmed
+	return fileID
 }

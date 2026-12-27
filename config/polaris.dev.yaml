@@ -1,0 +1,24 @@
+# Local developer topology only. It keeps the production persistence and auth
+# paths active while explicitly allowing plaintext services on the isolated
+# Compose network. Never use this overlay outside a developer workstation.
+
+version: 3
+
+imports:
+  - ./polaris.example.yaml
+
+runtime:
+  server:
+    cors:
+      # The console of the dev stack.
+      allowed_origins: [http://localhost:5173, http://127.0.0.1:5173]
+  security:
+    dangerously_allow_insecure_dependency_transport: true
+  provider_manifests: # accepts all providers, although nobody has certified them yet
+    allow_quarantined: true
+    allow_preview: true
+    allow_experimental: true
+  files:
+    storage:
+      s3:
+        use_ssl: false

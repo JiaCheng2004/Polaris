@@ -1,31 +1,35 @@
 # Polaris
 
-> Polaris is a stateless, config-driven, multi-modality AI gateway written in Go. It sits between applications and AI providers (OpenAI, Anthropic, Google, DeepSeek, xAI, Qwen, Mistral, Groq, Together, Fireworks, NVIDIA, Ollama, ElevenLabs, MiniMax, ByteDance, Bedrock, Vertex, OpenRouter, Replicate) and exposes one OpenAI-compatible API surface for chat, images, video, voice, embeddings, translation, music, and full-duplex audio.
+> A self-hosted AI gateway written in Go: one API for many providers, with projects, hard
+> budgets, and an audit trail. Version 0.1.0 is the first release.
 
-Polaris is infrastructure: an API gateway. It is not an LLM framework, a model host, a chat UI, or a prompt/agent/RAG engine. It is stateless (horizontally scalable behind Postgres + Redis), config-driven (YAML with `${ENV}` references, hot-reloadable), and degrades gracefully (in-memory fallbacks when Redis/DB are down; provider failover).
+- New applications use `POST /v1/interactions`. The formats of OpenAI (`/v1/chat/completions`,
+  `/v1/responses`) and Anthropic (`/v1/messages`) exist for clients that cannot change.
+- Authenticate with `Authorization: Bearer <key of Polaris>`.
+- A request that a model or a format cannot express is refused, never simplified silently.
+- No provider operation is certified yet: version 0.1.0 was released without checks against the
+  real APIs. An adapter, a catalog entry, or a passing test is no proof that an operation works.
+  Production refuses all of them until the operator opts in.
 
-## Docs
+## Contracts
 
-- [Quickstart & overview](https://github.com/JiaCheng2004/Polaris/blob/main/README.md): what Polaris is, why it exists, and a Docker one-liner to a first request.
-- [API Reference](https://github.com/JiaCheng2004/Polaris/blob/main/docs/API_REFERENCE.md): every HTTP endpoint, request/response shapes, and SSE streaming semantics.
-- [OpenAPI contract](https://github.com/JiaCheng2004/Polaris/blob/main/spec/openapi/polaris.v1.yaml): machine-readable 3.1 spec (bearer auth; typed core request/response schemas).
-- [Configuration](https://github.com/JiaCheng2004/Polaris/blob/main/docs/CONFIGURATION.md): every config key, precedence (flags > env > YAML > defaults), and `${ENV}` references.
-- [Authentication](https://github.com/JiaCheng2004/Polaris/blob/main/docs/AUTHENTICATION.md): static, multi-user, and virtual-key auth modes; SHA-256 key hashing.
-- [Providers](https://github.com/JiaCheng2004/Polaris/blob/main/docs/PROVIDERS.md): the curated provider set, per-provider auth quirks, and capabilities.
-- [Architecture](https://github.com/JiaCheng2004/Polaris/blob/main/docs/ARCHITECTURE.md): request lifecycle, layering, statelessness, hot-reload, and the transport core.
+- [HTTP](https://raw.githubusercontent.com/JiaCheng2004/Polaris/main/spec/openapi/polaris.v1.yaml): OpenAPI 3.1, every route and schema
+- [Events](https://raw.githubusercontent.com/JiaCheng2004/Polaris/main/spec/asyncapi/polaris.v1.yaml): AsyncAPI, streams and WebSockets
+- [Configuration](https://raw.githubusercontent.com/JiaCheng2004/Polaris/main/schema/polaris.config.schema.json): JSON Schema
 
-## Reliability & frontier features
+## Guides
 
-- [Routing & failover](https://github.com/JiaCheng2004/Polaris/blob/main/docs/API_REFERENCE.md): static, weighted, least-latency, cost-optimized, and adaptive strategies with circuit breaking, hedging, and idempotency.
-- [Guardrails](https://github.com/JiaCheng2004/Polaris/blob/main/docs/GUARDRAILS.md): PII/secrets/prompt-injection detection with observe/redact/block actions and streaming redaction.
-- [Semantic cache](https://github.com/JiaCheng2004/Polaris/blob/main/docs/SEMANTIC_CACHE.md): exact-hash L1 + embedding L2 cache with per-project isolation.
-- [MCP gateway](https://github.com/JiaCheng2004/Polaris/blob/main/docs/MCP.md): stateless streamable-HTTP Model Context Protocol server + upstream proxy with OAuth 2.1.
+- [API reference](https://raw.githubusercontent.com/JiaCheng2004/Polaris/main/docs/API_REFERENCE.md): how the parts belong together, errors, limits
+- [Integration recipes](https://raw.githubusercontent.com/JiaCheng2004/Polaris/main/docs/INTEGRATION_RECIPES.md): existing SDKs, Claude Code, Ollama
+- [Configuration](https://raw.githubusercontent.com/JiaCheng2004/Polaris/main/docs/CONFIGURATION.md): every setting, and a configuration for production
+- [Authentication](https://raw.githubusercontent.com/JiaCheng2004/Polaris/main/docs/AUTHENTICATION.md): projects, keys, and permissions
+- [Providers](https://raw.githubusercontent.com/JiaCheng2004/Polaris/main/docs/PROVIDERS.md): features, credentials, and the gate for production
+- [Prices, costs and budgets](https://raw.githubusercontent.com/JiaCheng2004/Polaris/main/docs/PRICING.md)
+- [Guardrails](https://raw.githubusercontent.com/JiaCheng2004/Polaris/main/docs/GUARDRAILS.md)
 
-## SDKs
+## Background
 
-- [Go SDK](https://pkg.go.dev/github.com/JiaCheng2004/Polaris/pkg/client): the importable Go client for every endpoint.
-
-## Operations
-
-- [Benchmarks](https://github.com/JiaCheng2004/Polaris/blob/main/docs/benchmarks.md): gateway overhead methodology and published numbers.
-- [Load testing](https://github.com/JiaCheng2004/Polaris/blob/main/docs/LOAD_TESTING.md): the load-validation harness and SLOs.
+- [Project status](https://raw.githubusercontent.com/JiaCheng2004/Polaris/main/docs/PROJECT_STATUS.md): what has been tested, and what has not
+- [Product scope](https://raw.githubusercontent.com/JiaCheng2004/Polaris/main/docs/PRODUCT_SCOPE.md): stable, preview, and experimental functions
+- [Architecture](https://raw.githubusercontent.com/JiaCheng2004/Polaris/main/docs/ARCHITECTURE.md)
+- [Contributing](https://raw.githubusercontent.com/JiaCheng2004/Polaris/main/docs/CONTRIBUTING.md)

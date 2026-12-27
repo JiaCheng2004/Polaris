@@ -2,99 +2,110 @@ package openai
 
 import (
 	"context"
-	"errors"
+	"fmt"
 	"io"
-	"mime"
-	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/JiaCheng2004/Polaris/internal/config"
+	"github.com/JiaCheng2004/Polaris/internal/execution/executiontest"
 	"github.com/JiaCheng2004/Polaris/internal/modality"
 )
 
-func TestFilesAdapterMaterializeUploadsMultipartFile(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/v1/files" {
-			t.Fatalf("unexpected request %s %s", r.Method, r.URL.Path)
-		}
-		if got := r.Header.Get("Authorization"); got != "Bearer sk-test" {
-			t.Fatalf("unexpected Authorization header %q", got)
-		}
-		mediaType, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-		if err != nil {
-			t.Fatalf("ParseMediaType() error = %v", err)
-		}
-		if mediaType != "multipart/form-data" {
-			t.Fatalf("expected multipart/form-data, got %q", mediaType)
-		}
-
-		reader := multipart.NewReader(r.Body, params["boundary"])
-		fields := map[string]string{}
-		files := map[string][]byte{}
-		for {
-			part, err := reader.NextPart()
-			if errors.Is(err, io.EOF) {
-				break
-			}
-			if err != nil {
-				t.Fatalf("NextPart() error = %v", err)
-			}
-			data, err := io.ReadAll(part)
-			if err != nil {
-				t.Fatalf("ReadAll() error = %v", err)
-			}
-			if part.FileName() != "" {
-				files[part.FormName()] = data
-				if part.FileName() != "report.pdf" {
-					t.Fatalf("unexpected file name %q", part.FileName())
-				}
-			} else {
-				fields[part.FormName()] = string(data)
-			}
-		}
-		if fields["purpose"] != "user_data" {
-			t.Fatalf("unexpected purpose %q", fields["purpose"])
-		}
-		if string(files["file"]) != "%PDF bytes" {
-			t.Fatalf("unexpected file bytes %q", string(files["file"]))
-		}
-
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{
-			"id":"file_openai_123",
-			"object":"file",
-			"bytes":10,
-			"filename":"report.pdf",
-			"purpose":"user_data",
-			"created_at":1714857600
-		}`))
+func newFiles(t *testing.T, handler http.HandlerFunc) *FilesAdapter {
+	t.Helper()
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	return NewFilesAdapter(NewClient(config.ProviderConfig{
+		APIKey: "sk-test", BaseURL: server.URL + "/v1", Timeout: 5 * time.Second, Retry: config.RetryConfig{MaxAttempts: 1},
 	}))
-	defer server.Close()
+}
 
-	client := NewClient(config.ProviderConfig{
-		APIKey:  "sk-test",
-		BaseURL: server.URL + "/v1",
-		Timeout: time.Second,
+func upload(ctx context.Context, adapter *FilesAdapter, purpose modality.FilePurpose) (*modality.ProviderFileHandle, error) {
+	return adapter.Materialize(ctx, &modality.FileMaterializeRequest{
+		MimeType: "application/pdf", Filename: "report.pdf", Purpose: purpose, Body: strings.NewReader("%PDF bytes"), Size: 10,
 	})
-	adapter := NewFilesAdapter(client, "openai")
-	handle, err := adapter.Materialize(context.Background(), &modality.FileMaterializeRequest{
-		PolarisID: "pl_file_01J7P9V3YMZQK7E0X2QF5N6BHD",
-		MimeType:  "application/pdf",
-		Filename:  "report.pdf",
-		Purpose:   modality.FilePurposeUserData,
-		InlineSrc: []byte("%PDF bytes"),
-		Size:      int64(len("%PDF bytes")),
+}
+
+func TestUploadOfAFile(t *testing.T) {
+	expires := time.Now().Add(time.Hour).Truncate(time.Second).UTC()
+	adapter := newFiles(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/files" || r.Header.Get("Authorization") != "Bearer sk-test" {
+			t.Errorf("request = %s %s with %q", r.Method, r.URL.Path, r.Header.Get("Authorization"))
+		}
+		if r.ContentLength <= 10 {
+			t.Errorf("Content-Length = %d, want the file and the form around it", r.ContentLength)
+		}
+		if err := r.ParseMultipartForm(1 << 20); err != nil {
+			t.Error(err)
+			return
+		}
+		file, header, err := r.FormFile("file")
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		content, _ := io.ReadAll(file)
+		if r.FormValue("purpose") != "vision" || string(content) != "%PDF bytes" || header.Filename != "report.pdf" || header.Header.Get("Content-Type") != "application/pdf" {
+			t.Errorf("purpose %q, content %q, header %+v", r.FormValue("purpose"), content, header)
+		}
+		_, _ = fmt.Fprintf(w, `{"id":"file_1","object":"file","bytes":10,"filename":"report.pdf","purpose":"vision","created_at":1714857600,"expires_at":%d}`, expires.Unix())
 	})
-	if err != nil {
-		t.Fatalf("Materialize() error = %v", err)
+	handle, err := upload(t.Context(), adapter, modality.FilePurposeVision)
+	if err != nil || handle.ProviderFileID != "file_1" || handle.ExpiresAt == nil || !handle.ExpiresAt.Equal(expires) {
+		t.Fatalf("Materialize() = %+v, %v", handle, err)
 	}
-	if handle.Provider != "openai" || handle.ProviderFileID != "file_openai_123" || handle.SizeBytes != 10 {
-		t.Fatalf("unexpected handle %#v", handle)
+	if _, err := upload(t.Context(), adapter, "batch"); err == nil || !strings.Contains(err.Error(), "purpose") {
+		t.Fatalf("an unknown purpose: error = %v", err)
 	}
-	if handle.CreatedAt.Unix() != 1714857600 {
-		t.Fatalf("unexpected created_at %s", handle.CreatedAt)
+}
+
+func TestInvalidAnswersToAnUpload(t *testing.T) {
+	for body, wantID := range map[string]string{
+		`{"object":"file","bytes":10}`:         "",
+		`{"id":"file_1","expires_at":"never"}`: "file_1", // it has to be deleted
+	} {
+		ctx, gate := executiontest.Record(t.Context())
+		handle, err := upload(ctx, newFiles(t, func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			_, _ = io.WriteString(w, body)
+		}), modality.FilePurposeUserData)
+		if err == nil || (handle == nil) != (wantID == "") || handle != nil && handle.ProviderFileID != wantID {
+			t.Errorf("%s: Materialize() = %+v, %v", body, handle, err)
+		}
+		if outcome := gate.Only(t); outcome.Err == nil || outcome.Status != http.StatusOK || outcome.Local {
+			t.Errorf("%s: outcome = %+v", body, outcome)
+		}
+	}
+}
+
+func TestDeletionOfAFile(t *testing.T) {
+	for _, test := range []struct {
+		status  int
+		body    string
+		deleted bool
+	}{
+		{http.StatusOK, `{"id":"file_1","object":"file","deleted":true}`, true},
+		{http.StatusOK, `{"id":"file_1","object":"file","deleted":false}`, false},
+		{http.StatusNotFound, `{"error":{"message":"missing","code":"not_found"}}`, true},
+		{http.StatusGone, `{"error":{"message":"missing"}}`, true},
+		{http.StatusInternalServerError, `{"error":{"message":"broken"}}`, false},
+	} {
+		adapter := newFiles(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodDelete || r.URL.Path != "/v1/files/file_1" {
+				t.Errorf("request = %s %s", r.Method, r.URL.Path)
+			}
+			w.WriteHeader(test.status)
+			_, _ = io.WriteString(w, test.body)
+		})
+		if err := adapter.Delete(t.Context(), "file_1"); (err == nil) != test.deleted {
+			t.Errorf("status %d, %s: Delete() error = %v", test.status, test.body, err)
+		}
+	}
+	if err := NewFilesAdapter(nil).Delete(t.Context(), " "); err == nil {
+		t.Error("a deletion without an ID succeeded")
 	}
 }

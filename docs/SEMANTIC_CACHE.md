@@ -1,91 +1,92 @@
-# Semantic Cache
+# Response caches
 
-Polaris's response cache has two layers:
+Polaris can answer some requests from memory. Both caches are off by default, and an answer from
+them costs nothing: it reserves no budget, and its usage record has the cost source `cache_hit`.
+It is the stored answer as it was, with its `id`.
 
-- **L1 exact** — a SHA-256 hash of the request. Identical requests return the
-  stored response. Always on when `response_cache.enabled: true`.
-- **L2 semantic** — the request text is embedded and matched against recent
-  entries by cosine similarity, so *paraphrases* hit the cache. Off by default.
+| `X-Polaris-Cache` | Meaning |
+| --- | --- |
+| `hit` | answered by the exact cache |
+| `hit-semantic` | answered by the semantic cache |
+| `miss` | a provider answered, and the answer may have been stored |
+| `bypass` | the request cannot use a cache |
+| `degraded` | the semantic cache was not available, so a provider answered |
 
-Both are **disabled by default**. Enabling them never changes correctness — a
-miss just falls through to the provider.
+## The exact cache
 
-## Configuration
+It keeps **embeddings**, because the same text always has the same embedding. All other
+operations bypass it.
 
 ```yaml
 runtime:
   cache:
     response_cache:
       enabled: true
-      ttl: 24h
-      max_entries_per_model: 1000     # per-namespace L2 index capacity (LRU)
-      similarity_threshold: 0.92       # cosine threshold for an L2 hit
-      semantic:
-        enabled: true
-        embedder: registry             # embed via a Polaris-configured model
-        embedding_model: openai/text-embedding-3-small
-        max_turns: 4                   # embed the last N user/assistant turns
-        max_temperature: 0.3           # skip caching above this (unless opted in)
+      ttl: 1h
+      max_entries_per_model: 1000
 ```
 
-A caller can force a semantic lookup on a higher-temperature request with the
-header `X-Polaris-Cache-Control: semantic`.
+Two requests share an answer only if they ask the same model for the same thing, and if they
+come from the same project with the same permissions. Changing the guardrails, the routing or the
+connection to the provider starts a new cache. For new credentials of another account, change
+the `deployment_id` of the provider, because Polaris does not compare credentials.
 
-## How a hit works
+The answers are in Valkey if there is one, otherwise in the memory of the process. When the limit
+is reached, the oldest answer makes room. Answers of more than 1 MiB are not kept.
 
-1. Request-phase guardrails run first (so the cache stores post-redaction text).
-2. The last `max_turns` turns are embedded via the configured model — routed
-   through the provider layer **directly**, so the embed call never re-enters
-   guardrails or the cache.
-3. The query vector is scanned against the namespace's in-process cosine index.
-   If the best match ≥ `similarity_threshold`, the stored response is returned
-   with `X-Polaris-Cache: hit-semantic`.
-4. On a miss, the response is generated, then embedded and stored.
+## The semantic cache (experimental)
 
-The flat index is a contiguous normalized-vector matrix; a 5K × 1536-dim scan
-completes in ~2.5 ms (benchmarked, `BenchmarkSemcacheLookup5K`).
+It answers a question with the stored answer to a **similar** question. It works in the
+evaluation modes only, since the embedding of a question is not part of the budget yet.
 
-## Isolation (security-grade)
+> [!WARNING]
+> The answer can be wrong: two sentences with almost the same words can need opposite answers.
+> Use this cache for questions with one right answer for everyone, never for permissions,
+> personal data, or facts that change.
 
-Entries are namespaced by **model + settings + project + epoch**. Two requests
-share a cache entry only if *every* field matches. A different project, model,
-system prompt, or sampling setting can never return another's cached response —
-`TestSemcacheIsolation` asserts each dimension in isolation.
+```yaml
+runtime:
+  cache:
+    response_cache:
+      enabled: true
+      ttl: 1h
+      max_entries_per_model: 1000
+      similarity_threshold: 0.95
+      semantic:
+        enabled: true
+        embedding_model: openai/text-embedding-3-small
+        max_turns: 4
+        max_temperature: 0.3
+```
 
-The **epoch** folds in the embedder fingerprint and threshold, so changing the
-embedding model or threshold transparently invalidates the old entries (they age
-out by TTL).
+A request can use it if all of this is true:
 
-## Degradation
+- It is a request to `/v1/chat/completions` without `stream`, and has only text: no tools, no
+  response format and no stop sequences.
+- It has a `temperature` of at most `max_temperature`. A request without one uses the default of
+  the provider, which is usually high. The header `X-Polaris-Cache-Control: semantic` asks for the
+  cache regardless of the temperature. It is the only way for models that accept none, such as
+  GPT-6.2.
 
-The embedder is health-tracked. After repeated embed failures the cache enters
-**exact-only** mode (`X-Polaris-Cache: degraded`, `polaris_semcache_degraded 1`)
-and recovers automatically — a flaky embedding provider never fails requests, it
-only forgoes semantic hits.
+The last `max_turns` messages are compared by their similarity, and everything before them, such as
+the system prompt, has to be equal. Like in the exact cache, projects and permissions are kept
+apart. Guardrails come first: the cache sees the redacted question and stores the redacted answer.
+Only whole answers are stored, none that was cut off, filtered or refused.
 
-## Tuning the threshold
+> [!TIP]
+> No threshold is right for every model and every subject. Start high, and compare the answers
+> that come with `hit-semantic` to fresh ones.
 
-`similarity_threshold` trades recall for precision:
+If the embedding model fails five times in a row, the cache pauses for 30 seconds, and requests go
+to their providers. The questions are kept in the process, so replicas have different ones, and a
+restart forgets them.
 
-| Threshold | Behavior |
-|---|---|
-| 0.85 | Aggressive — more hits, higher risk of a loosely-related answer |
-| 0.92 (default) | Balanced — near-paraphrases hit, distinct questions miss |
-| 0.97+ | Conservative — essentially near-duplicates only |
+```bash
+curl -X POST http://localhost:8080/v1/admin/cache/purge \
+  -H "Authorization: Bearer $POLARIS_ADMIN_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model": "openai/gpt-6.2-sol"}'
+```
 
-Start at 0.92, watch `polaris_semcache_similarity` (the hit similarity histogram)
-and `polaris_semcache_savings_usd`, and adjust.
-
-## Operations
-
-- **Metrics:** `polaris_cache_events_total{status,model}` (status includes
-  `hit-semantic`), `polaris_semcache_similarity`, `polaris_semcache_savings_usd`,
-  `polaris_semcache_degraded`.
-- **Purge:** `POST /v1/admin/cache/purge` (admin) with an optional
-  `{"model": "...", "project": "..."}` body; an empty body purges everything.
-
-## Scope
-
-Chat completions (unary). Streaming responses are not cached in v1. The L2 index
-is per-replica (each gateway builds its own from traffic); L1 exact entries are
-shared through the cache backend.
+makes the process forget the questions about one model. `project` selects a project, and without a
+body it forgets all. The exact cache has no such command: its answers end with their `ttl`.

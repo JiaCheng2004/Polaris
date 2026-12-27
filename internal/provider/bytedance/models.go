@@ -1,6 +1,10 @@
 package bytedance
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/JiaCheng2004/Polaris/internal/provider/core"
+)
 
 var bytedanceProviderModelAliases = map[string]string{
 	"doubao-seed-2.0-pro":      "doubao-seed-2-0-pro-260215",
@@ -31,15 +35,15 @@ var bytedanceStreamingASRResourceAliases = map[string]string{
 }
 
 func providerChatModelName(requestModel string, fallbackModel string) string {
-	return resolveBytedanceModelAlias(providerModelName(requestModel, fallbackModel))
+	return resolveBytedanceModelAlias(core.ProviderModelName(requestModel, fallbackModel))
 }
 
 func providerImageModelName(requestModel string, fallbackModel string) string {
-	return resolveBytedanceModelAlias(providerModelName(requestModel, fallbackModel))
+	return resolveBytedanceModelAlias(core.ProviderModelName(requestModel, fallbackModel))
 }
 
 func providerVideoModelName(requestModel string, fallbackModel string) string {
-	return resolveBytedanceModelAlias(providerModelName(requestModel, fallbackModel))
+	return resolveBytedanceModelAlias(core.ProviderModelName(requestModel, fallbackModel))
 }
 
 func resolveBytedanceModelAlias(name string) string {
@@ -51,7 +55,7 @@ func resolveBytedanceModelAlias(name string) string {
 }
 
 func providerStreamingASRResourceID(requestModel string, fallbackModel string) string {
-	name := strings.ToLower(strings.TrimSpace(providerModelName(requestModel, fallbackModel)))
+	name := strings.ToLower(strings.TrimSpace(core.ProviderModelName(requestModel, fallbackModel)))
 	if mapped, ok := bytedanceStreamingASRResourceAliases[name]; ok {
 		return mapped
 	}

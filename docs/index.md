@@ -1,39 +1,93 @@
 # Polaris
 
-**A stateless, config-driven AI gateway for routing one application across many
-model providers and modalities.**
+![Polaris: one API, one key, many AI providers](./assets/banner.svg)
 
-Polaris is a Go gateway that sits between your application and upstream AI
-providers. Your app calls one stable, OpenAI-compatible API, while Polaris
-handles provider credentials, model routing, failover, authentication, rate
-limiting, usage logging, response caching, guardrails, and operational safety.
+Polaris is a self-hosted gateway between applications and AI providers. Applications use
+one API and one key. Polaris holds the keys of the providers, chooses the model, keeps
+every project within its budget, and records what each request has cost.
 
-## Start here
+> [!IMPORTANT]
+> This documentation belongs to **v0.1.0, the first release**. Its adapters for the providers
+> have been tested against imitations only. The [project status](./PROJECT_STATUS.md) has the
+> details, and the [product scope](./PRODUCT_SCOPE.md) says what Polaris leaves to others.
 
-- **[Configuration](CONFIGURATION.md)** — precedence, minimal config, `${ENV}`
-  references.
-- **[Authentication](AUTHENTICATION.md)** — auth modes and when to use each.
-- **[API Reference](API_REFERENCE.md)** — the full `/v1` surface.
+The [quick start](https://github.com/JiaCheng2004/Polaris/blob/main/README.md#quick-start) runs a first gateway
+within minutes.
 
-## Guides
+## For applications
 
-- **[Guardrails](GUARDRAILS.md)** — PII/secrets/prompt-injection detection with
-  observe → redact → block rollout.
-- **[Semantic Cache](SEMANTIC_CACHE.md)** — exact + embedding cache with
-  project isolation.
-- **[MCP Gateway](MCP.md)** — stateless streamable-HTTP MCP with OAuth 2.1.
-- **[Providers](PROVIDERS.md)** — the provider matrix and auth quirks.
+<div class="grid cards" markdown>
 
-## Reference
+- **[API reference](./API_REFERENCE.md)**
 
-- **[Architecture](ARCHITECTURE.md)** — request lifecycle, layering, hot reload.
-- **[Adding a Provider](ADDING_PROVIDER.md)** — the transport + adapter kit.
+    Requests, answers, streams, files, and errors
 
-## Try it
+- **[Integration recipes](./INTEGRATION_RECIPES.md)**
 
-```bash
-docker run --rm -p 8080:8080 -e OPENAI_API_KEY=sk-... \
-  ghcr.io/jiacheng2004/polaris:v1.0.0
-```
+    The SDKs of OpenAI and Anthropic, Claude Code, and Ollama
 
-Polaris is open source under the Apache-2.0 license.
+- **[Clients](https://github.com/JiaCheng2004/Polaris/blob/main/README.md#clients)**
+
+    Libraries for Go and TypeScript, with examples
+
+- **[MCP](./MCP.md)**
+
+    Tools for agents, as a preview
+
+</div>
+
+## For operators
+
+<div class="grid cards" markdown>
+
+- **[Configuration](./CONFIGURATION.md)**
+
+    Every setting, for evaluation and for production
+
+- **[Authentication](./AUTHENTICATION.md)**
+
+    Projects, keys, and roles
+
+- **[Providers](./PROVIDERS.md)**
+
+    What each one can do, and which risks you have to accept
+
+- **[Prices, costs and budgets](./PRICING.md)**
+
+    How a request gets its price, and what happens without one
+
+- **[Guardrails](./GUARDRAILS.md)** and **[response caches](./SEMANTIC_CACHE.md)**
+
+    What Polaris does with the text of requests and answers
+
+- **[Console](./CONSOLE.md)**
+
+    Usage, budgets, and keys in the browser
+
+</div>
+
+[Verify a release](./RELEASE_RUNBOOK.md#verify-a-release) before you install it.
+
+## For contributors
+
+<div class="grid cards" markdown>
+
+- **[Contributing](./CONTRIBUTING.md)**
+
+    Set up, test, and what belongs into one change
+
+- **[Adding a provider](./ADDING_PROVIDER.md)**
+
+    From the first file to the certificate
+
+- **[Architecture](./ARCHITECTURE.md)** and its **[decision records](./adr/README.md)**
+
+    How it is built, and why
+
+- **[Provider validation](./PROVIDER_VALIDATION.md)** and **[load testing](./LOAD_TESTING.md)**
+
+    Tests with real providers, and with many requests
+
+</div>
+
+The [release runbook](./RELEASE_RUNBOOK.md) describes how a version gets out.

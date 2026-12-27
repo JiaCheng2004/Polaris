@@ -10,12 +10,20 @@ precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 Polaris Authors"
 SPDX-License-Identifier = "Apache-2.0"
 
-# Generated Go message types from ByteDance/Volcengine's published AST
-# (Audio-Streaming Transport) protocol-buffer definitions. Only the generated Go
-# is vendored; the .proto sources are ByteDance/Volcengine's. See
-# internal/provider/bytedance/astpb/README.md and the NOTICE file for provenance.
 [[annotations]]
-path = "internal/provider/bytedance/astpb/**"
+path = "CODE_OF_CONDUCT.md"
 precedence = "override"
-SPDX-FileCopyrightText = "ByteDance/Volcengine; generated types vendored by the Polaris Authors"
-SPDX-License-Identifier = "Apache-2.0"
+SPDX-FileCopyrightText = [
+  "Contributor Covenant contributors",
+  "2026 Polaris Authors (adaptation)",
+]
+SPDX-License-Identifier = "CC-BY-4.0"
+
+[[annotations]]
+path = "web/console/THIRD_PARTY_NOTICES.txt"
+precedence = "override"
+SPDX-FileCopyrightText = [
+  "2026 Polaris Authors (inventory and compilation)",
+  "Third-party authors identified in the notice text",
+]
+SPDX-License-Identifier = "Apache-2.0 AND MIT"

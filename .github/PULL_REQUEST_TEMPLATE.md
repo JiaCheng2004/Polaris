@@ -1,27 +1,13 @@
-<!-- Thanks for contributing to Polaris! -->
+## What changes, and why
 
-## Summary
+<!-- What will users and operators notice? Do operators have to do anything? -->
 
-<!-- What does this change do, and why? -->
-
-## Type of change
-
-- [ ] Bug fix
-- [ ] New provider (one provider per PR)
-- [ ] New feature
-- [ ] Docs
-- [ ] Refactor / internal
+Fixes #
 
 ## Checklist
 
-- [ ] `make test` (with `-race`) passes
-- [ ] `make lint` and `make check-layering` pass
-- [ ] `make contract-check` / golden wire-compat pass (no unintended `/v1` change)
-- [ ] Endpoint changes update `docs/API_REFERENCE.md` in this PR
-- [ ] Config changes update `docs/CONFIGURATION.md` and the schemas
-- [ ] New provider includes `httptest`-based unit tests and updates `docs/PROVIDERS.md`
-- [ ] No secrets committed; provider keys stay in env vars
-
-## Related issues
-
-<!-- Fixes #123 -->
+- [ ] `make check` and the tests of everything I changed pass.
+- [ ] A test fails without this change.
+- [ ] The contract, both clients, the documentation, and the changelog agree with the change
+      ([what belongs into one change](https://github.com/JiaCheng2004/Polaris/blob/main/docs/CONTRIBUTING.md#what-belongs-into-one-change)).
+- [ ] It contains no secrets, personal data, prompts, or generated files.

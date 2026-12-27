@@ -18,6 +18,8 @@ Thumbs.db
 /bin/
 /dist/
 /build/
+/site/
+/.release/
 coverage/
 *.test
 *.out
@@ -31,15 +33,19 @@ coverage.xml
 *.coverprofile
 .coverprofile
 .cache/
+.npm/
+**/node_modules/
+__pycache__/
+*.py[cod]
+.pytest_cache/
 
 # Go module / workspace local state
 go.work
 go.work.sum
 
-# Local contributor/assistant notes
-/AGENTS.md
-/CLAUDE.md
-/BLUEPRINT.md
+# Local contributor notes. Repository-wide instructions are tracked in AGENTS.md.
+/CLAUDE.local.md
+/NOTES.local.md
 
 # Runtime data
 *.log
@@ -64,6 +70,7 @@ docker-compose.override.yml
 .docker/
 pgdata/
 redis-data/
+valkey-data/
 grafana-data/
 prometheus-data/
 
@@ -93,15 +100,20 @@ bench.out
 *.trace
 test-results/
 .playwright-mcp/
+*.sarif
+*.sbom.json
+*.cdx.json
+*.spdx.json
+*.tgz
 
 # Terraform / misc
 .terraform/
 *.tfstate
 *.tfstate.*
 
-# Embedded console assets (built by `make build-console`); keep only the placeholder.
+# Pages of the console, copied here by `make build-console`.
 internal/console/dist/*
-!internal/console/dist/index.html
+!internal/console/dist/.gitkeep
 
 # Local, uncommitted configs (console-ready dev configs, etc.)
 *.local.yaml

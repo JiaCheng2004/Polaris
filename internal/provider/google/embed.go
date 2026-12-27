@@ -2,191 +2,117 @@ package google
 
 import (
 	"context"
-	"encoding/base64"
-	"encoding/binary"
 	"math"
+	"net/http"
 
 	"github.com/JiaCheng2004/Polaris/internal/apierror"
 	"github.com/JiaCheng2004/Polaris/internal/modality"
+	"github.com/JiaCheng2004/Polaris/internal/provider/core"
+	"github.com/JiaCheng2004/Polaris/internal/transport"
 )
 
+// EmbedAdapter serves one embedding model.
 type EmbedAdapter struct {
 	client *Client
 	model  string
 }
 
 func NewEmbedAdapter(client *Client, model string) *EmbedAdapter {
-	return &EmbedAdapter{
-		client: client,
-		model:  model,
-	}
+	return &EmbedAdapter{client: client, model: model}
 }
 
-type embedContentRequest struct {
-	Model                string        `json:"model,omitempty"`
-	Content              googleContent `json:"content"`
-	OutputDimensionality *int          `json:"outputDimensionality,omitempty"`
+type batchEmbedRequest struct {
+	Requests []embedRequest `json:"requests"`
 }
 
-type embedContentResponse struct {
-	Embedding     *googleEmbedding        `json:"embedding,omitempty"`
-	Embeddings    []googleEmbedding       `json:"embeddings,omitempty"`
-	UsageMetadata *embedContentUsageStats `json:"usageMetadata,omitempty"`
+type embedRequest struct {
+	Model      string  `json:"model"`
+	Content    content `json:"content"`
+	Dimensions *int    `json:"outputDimensionality,omitempty"`
 }
 
-type googleEmbedding struct {
-	Values []float32 `json:"values"`
+type batchEmbedResponse struct {
+	Embeddings []struct {
+		Values []float32 `json:"values"`
+	} `json:"embeddings"`
+	Usage *struct {
+		Prompt int `json:"promptTokenCount"`
+	} `json:"usageMetadata"`
 }
 
-type embedContentUsageStats struct {
-	PromptTokenCount int `json:"promptTokenCount,omitempty"`
-	TotalTokenCount  int `json:"totalTokenCount,omitempty"`
-}
-
-type batchEmbedContentsRequest struct {
-	Requests []embedContentRequest `json:"requests"`
-}
-
-type batchEmbedContentsResponse struct {
-	Embeddings []googleEmbedding `json:"embeddings"`
-}
-
+// Embed always uses the batch method, which also takes a single input.
 func (a *EmbedAdapter) Embed(ctx context.Context, req *modality.EmbedRequest) (*modality.EmbedResponse, error) {
-	values := req.Input.Values()
-	if len(values) <= 1 {
-		return a.embedSingle(ctx, req, firstEmbedValue(values))
+	model := core.ProviderModelName(req.Model, a.model)
+	inputs := req.Input.Values()
+	payload := batchEmbedRequest{Requests: make([]embedRequest, len(inputs))}
+	for index, input := range inputs {
+		payload.Requests[index] = embedRequest{Model: "models/" + model, Content: content{Parts: []part{{Text: input}}}, Dimensions: req.Dimensions}
 	}
-	return a.embedBatch(ctx, req, values)
-}
-
-func (a *EmbedAdapter) embedSingle(ctx context.Context, req *modality.EmbedRequest, value string) (*modality.EmbedResponse, error) {
-	payload := embedContentRequest{
-		Model: "models/" + providerEmbeddingModelName(req.Model, a.model),
-		Content: googleContent{
-			Parts: embedParts([]string{value}),
-		},
-		OutputDimensionality: req.Dimensions,
-	}
-
-	var response embedContentResponse
-	if err := a.client.JSON(ctx, a.embedPath(req.Model), payload, &response); err != nil {
+	var response batchEmbedResponse
+	if err := a.client.JSONValidate(ctx, http.MethodPost, methodPath(model, "batchEmbedContents"), payload, &response, func() error {
+		return response.validate(len(inputs), req.Dimensions)
+	}, transport.WithRetryable()); err != nil {
 		return nil, err
 	}
-	embeddings := response.normalizedEmbeddings()
-	if len(embeddings) == 0 {
-		return nil, providerInvalidEmbeddingResponse()
-	}
-	return buildEmbedResponse(req, a.model, embeddings, response.usage()), nil
-}
 
-func (a *EmbedAdapter) embedBatch(ctx context.Context, req *modality.EmbedRequest, values []string) (*modality.EmbedResponse, error) {
-	requests := make([]embedContentRequest, 0, len(values))
-	for _, value := range values {
-		requests = append(requests, embedContentRequest{
-			Model: "models/" + providerEmbeddingModelName(req.Model, a.model),
-			Content: googleContent{
-				Parts: embedParts([]string{value}),
-			},
-			OutputDimensionality: req.Dimensions,
-		})
+	result := &modality.EmbedResponse{
+		Object: "list",
+		Data:   make([]modality.Embedding, len(inputs)),
+		Model:  core.FirstNonEmpty(req.Model, a.model),
 	}
-
-	var response batchEmbedContentsResponse
-	if err := a.client.JSON(ctx, a.batchEmbedPath(req.Model), batchEmbedContentsRequest{Requests: requests}, &response); err != nil {
-		return nil, err
-	}
-	if len(response.Embeddings) == 0 {
-		return nil, providerInvalidEmbeddingResponse()
-	}
-	return buildEmbedResponse(req, a.model, response.Embeddings, modality.EmbedUsage{}), nil
-}
-
-func buildEmbedResponse(req *modality.EmbedRequest, fallbackModel string, embeddings []googleEmbedding, usage modality.EmbedUsage) *modality.EmbedResponse {
-	data := make([]modality.Embedding, 0, len(embeddings))
-	for index, embedding := range embeddings {
-		values := modality.EmbeddingValues{}
-		if req.EncodingFormat == "base64" {
-			values.Base64 = encodeFloat32Base64(embedding.Values)
-		} else {
-			values.Float32 = append([]float32(nil), embedding.Values...)
+	for index, embedding := range response.Embeddings {
+		if req.Dimensions != nil {
+			normalize(embedding.Values)
 		}
-		data = append(data, modality.Embedding{
+		result.Data[index] = modality.Embedding{
 			Object:    "embedding",
 			Index:     index,
-			Embedding: values,
-		})
+			Embedding: modality.NewEmbeddingValues(embedding.Values, req.EncodingFormat),
+		}
 	}
-
-	return &modality.EmbedResponse{
-		Object: "list",
-		Data:   data,
-		Model:  firstNonEmpty(req.Model, fallbackModel),
-		Usage:  usage,
+	if response.Usage != nil {
+		result.Usage = modality.EmbedUsage{
+			PromptTokens: response.Usage.Prompt,
+			TotalTokens:  response.Usage.Prompt,
+			Source:       modality.TokenCountSourceProviderReported,
+		}
 	}
+	return result, nil
 }
 
-func (a *EmbedAdapter) embedPath(requestModel string) string {
-	return "/v1beta/models/" + providerEmbeddingModelName(requestModel, a.model) + ":embedContent"
+func (r *batchEmbedResponse) validate(inputs int, dimensions *int) error {
+	if len(r.Embeddings) != inputs || inputs == 0 {
+		return apierror.InvalidResponse(providerName + " returned a different number of embeddings than were requested.")
+	}
+	size := len(r.Embeddings[0].Values)
+	if dimensions != nil {
+		size = *dimensions
+	}
+	for _, embedding := range r.Embeddings {
+		if len(embedding.Values) == 0 || len(embedding.Values) != size {
+			return apierror.InvalidResponse(providerName + " returned embeddings of another size than requested.")
+		}
+	}
+	if r.Usage != nil && r.Usage.Prompt < 0 {
+		return apierror.InvalidResponse(providerName + " returned negative usage counters.")
+	}
+	return nil
 }
 
-func (a *EmbedAdapter) batchEmbedPath(requestModel string) string {
-	return "/v1beta/models/" + providerEmbeddingModelName(requestModel, a.model) + ":batchEmbedContents"
-}
-
-func embedParts(values []string) []googlePart {
-	parts := make([]googlePart, 0, len(values))
-	for _, value := range values {
-		parts = append(parts, googlePart{Text: value})
+// normalize scales a vector to unit length, on which clients rely that compare
+// vectors by their dot product. Google leaves this to the caller for the shorter
+// vectors of gemini-embedding-001. It changes nothing for vectors of other
+// models, which have unit length already.
+func normalize(vector []float32) {
+	var squares float64
+	for _, value := range vector {
+		squares += float64(value) * float64(value)
 	}
-	return parts
-}
-
-func firstEmbedValue(values []string) string {
-	if len(values) == 0 {
-		return ""
+	if squares == 0 {
+		return
 	}
-	return values[0]
-}
-
-func (r embedContentResponse) normalizedEmbeddings() []googleEmbedding {
-	if len(r.Embeddings) > 0 {
-		return append([]googleEmbedding(nil), r.Embeddings...)
+	scale := 1 / math.Sqrt(squares)
+	for index, value := range vector {
+		vector[index] = float32(float64(value) * scale)
 	}
-	if r.Embedding == nil {
-		return nil
-	}
-	return []googleEmbedding{*r.Embedding}
-}
-
-func (r embedContentResponse) usage() modality.EmbedUsage {
-	if r.UsageMetadata == nil {
-		return modality.EmbedUsage{}
-	}
-	return modality.EmbedUsage{
-		PromptTokens: r.UsageMetadata.PromptTokenCount,
-		TotalTokens:  r.UsageMetadata.TotalTokenCount,
-		Source:       modality.TokenCountSourceProviderReported,
-	}
-}
-
-func providerInvalidEmbeddingResponse() error {
-	return apierror.NewError(502, "provider_error", "provider_invalid_response", "", "Google returned an embedding response without embedding data.")
-}
-
-func providerEmbeddingModelName(requestModel string, fallbackModel string) string {
-	name := providerModelName(requestModel, fallbackModel)
-	switch name {
-	case "gemini-embedding":
-		return "gemini-embedding-001"
-	default:
-		return name
-	}
-}
-
-func encodeFloat32Base64(values []float32) string {
-	buf := make([]byte, len(values)*4)
-	for i, value := range values {
-		binary.LittleEndian.PutUint32(buf[i*4:], math.Float32bits(value))
-	}
-	return base64.StdEncoding.EncodeToString(buf)
 }

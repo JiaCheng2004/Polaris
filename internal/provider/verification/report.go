@@ -3,16 +3,23 @@ package verification
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
-	"sort"
 	"strings"
 
 	"github.com/JiaCheng2004/Polaris/internal/config"
-	"github.com/JiaCheng2004/Polaris/internal/modality"
 	"github.com/JiaCheng2004/Polaris/internal/provider"
-	"github.com/JiaCheng2004/Polaris/internal/provider/catalog"
-	"github.com/JiaCheng2004/Polaris/internal/provider/core"
 )
+
+type Report struct {
+	Counts    CountSummary      `json:"counts"`
+	Providers []ProviderSummary `json:"providers"`
+	Models    []ModelSummary    `json:"models"`
+	Aliases   []RouteSummary    `json:"aliases"`
+	Selectors []RouteSummary    `json:"selectors"`
+	Warnings  []string          `json:"warnings,omitempty"`
+	Problems  []string          `json:"problems,omitempty"`
+}
 
 type CountSummary struct {
 	Strict  int `json:"strict"`
@@ -45,16 +52,88 @@ type RouteSummary struct {
 	Status            string `json:"status,omitempty"`
 }
 
-type Report struct {
-	Counts    CountSummary      `json:"counts"`
-	Providers []ProviderSummary `json:"providers"`
-	Models    []ModelSummary    `json:"models"`
-	Aliases   []RouteSummary    `json:"aliases"`
-	Selectors []RouteSummary    `json:"selectors"`
-	Warnings  []string          `json:"warnings,omitempty"`
-	Problems  []string          `json:"problems,omitempty"`
+// BuildReport describes every configured model and name. It works without
+// provider credentials. A model without them is reported as disabled, and the
+// names that lead to it are valid all the same. The warnings from loading the
+// configuration become part of the report.
+func BuildReport(cfg *config.Config, warnings []string) (Report, error) {
+	configured, problems, err := provider.Configured(cfg)
+	if err != nil {
+		return Report{}, err
+	}
+	// Without routes, the running registry does not warn about names of models
+	// that are only disabled.
+	withoutRoutes := *cfg
+	withoutRoutes.Routing = config.RoutingConfig{}
+	running, omissions, err := provider.New(&withoutRoutes)
+	if err != nil {
+		return Report{}, err
+	}
+
+	report := Report{Warnings: slices.Concat(warnings, omissions), Problems: problems}
+	byProvider := map[string]*CountSummary{}
+	for name := range cfg.Providers {
+		byProvider[name] = &CountSummary{}
+	}
+	for _, model := range configured.ListModels(false) {
+		class := ClassOf(model)
+		report.Counts.add(class)
+		byProvider[model.Provider].add(class)
+		_, err := running.Resolve(model.ID, "", nil)
+		report.Models = append(report.Models, ModelSummary{
+			ID:                model.ID,
+			Provider:          model.Provider,
+			DisplayName:       model.DisplayName,
+			Modality:          string(model.Modality),
+			Status:            model.Status,
+			VerificationClass: string(class),
+			RuntimeEnabled:    err == nil,
+		})
+	}
+	for _, name := range slices.Sorted(maps.Keys(cfg.Providers)) {
+		report.Providers = append(report.Providers, ProviderSummary{
+			Name:           name,
+			RuntimeEnabled: cfg.Providers[name].RuntimeEnabled(name),
+			Counts:         *byProvider[name],
+		})
+	}
+	report.Aliases = summarize(configured, "alias", slices.Sorted(maps.Keys(cfg.Routing.Aliases)))
+	report.Selectors = summarize(configured, "selector", slices.Sorted(maps.Keys(cfg.Routing.Selectors)))
+	return report, nil
 }
 
+// summarize leaves out names that lead to no model. The problems list them.
+func summarize(configured *provider.Registry, kind string, names []string) []RouteSummary {
+	var routes []RouteSummary
+	for _, name := range names {
+		resolution, err := configured.Resolve(name, "", nil)
+		if err != nil {
+			continue
+		}
+		routes = append(routes, RouteSummary{
+			Name:              name,
+			Kind:              kind,
+			ResolvesTo:        resolution.Model.ID,
+			Provider:          resolution.Model.Provider,
+			VerificationClass: string(ClassOf(resolution.Model)),
+			Status:            resolution.Model.Status,
+		})
+	}
+	return routes
+}
+
+func (c *CountSummary) add(class Class) {
+	switch class {
+	case ClassStrict:
+		c.Strict++
+	case ClassOptIn:
+		c.OptIn++
+	case ClassSkipped:
+		c.Skipped++
+	}
+}
+
+// Valid reports whether every model can be served and every name leads to one.
 func (r Report) Valid() bool {
 	return len(r.Problems) == 0
 }
@@ -65,316 +144,51 @@ func (r Report) JSON() ([]byte, error) {
 
 func (r Report) Text() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Polaris configured model verification\n\n")
-	fmt.Fprintf(&b, "Counts\n")
-	fmt.Fprintf(&b, "  strict:  %d\n", r.Counts.Strict)
-	fmt.Fprintf(&b, "  opt_in:  %d\n", r.Counts.OptIn)
-	fmt.Fprintf(&b, "  skipped: %d\n", r.Counts.Skipped)
-
-	if len(r.Providers) > 0 {
-		fmt.Fprintf(&b, "\nProviders\n")
-		for _, item := range r.Providers {
-			state := "disabled"
-			if item.RuntimeEnabled {
-				state = "enabled"
-			}
-			fmt.Fprintf(&b, "  - %s [%s] strict=%d opt_in=%d skipped=%d\n", item.Name, state, item.Counts.Strict, item.Counts.OptIn, item.Counts.Skipped)
+	section := func(title string, lines []string) {
+		if len(lines) == 0 {
+			return
+		}
+		fmt.Fprintf(&b, "\n%s\n", title)
+		for _, line := range lines {
+			fmt.Fprintf(&b, "  - %s\n", line)
 		}
 	}
-
-	if len(r.Models) > 0 {
-		fmt.Fprintf(&b, "\nModels\n")
-		for _, item := range r.Models {
-			state := "disabled"
-			if item.RuntimeEnabled {
-				state = "enabled"
-			}
-			fmt.Fprintf(&b, "  - %s (%s, %s, %s, %s)\n", item.ID, item.Modality, item.Status, item.VerificationClass, state)
+	routes := func(summaries []RouteSummary) []string {
+		var lines []string
+		for _, route := range summaries {
+			lines = append(lines, fmt.Sprintf("%s -> %s (%s)", route.Name, route.ResolvesTo, list(route.Status, route.VerificationClass)))
 		}
+		return lines
 	}
 
-	if len(r.Aliases) > 0 {
-		fmt.Fprintf(&b, "\nAliases\n")
-		for _, item := range r.Aliases {
-			fmt.Fprintf(&b, "  - %s -> %s (%s, %s)\n", item.Name, item.ResolvesTo, item.Status, item.VerificationClass)
-		}
+	fmt.Fprintf(&b, "Polaris configured model verification\n\nCounts\n  strict:  %d\n  opt_in:  %d\n  skipped: %d\n",
+		r.Counts.Strict, r.Counts.OptIn, r.Counts.Skipped)
+	var providers, models []string
+	for _, item := range r.Providers {
+		providers = append(providers, fmt.Sprintf("%s [%s] strict=%d opt_in=%d skipped=%d",
+			item.Name, state(item.RuntimeEnabled), item.Counts.Strict, item.Counts.OptIn, item.Counts.Skipped))
 	}
-
-	if len(r.Selectors) > 0 {
-		fmt.Fprintf(&b, "\nSelectors\n")
-		for _, item := range r.Selectors {
-			fmt.Fprintf(&b, "  - %s -> %s (%s, %s)\n", item.Name, item.ResolvesTo, item.Status, item.VerificationClass)
-		}
+	for _, item := range r.Models {
+		models = append(models, fmt.Sprintf("%s (%s)",
+			item.ID, list(item.Modality, item.Status, item.VerificationClass, state(item.RuntimeEnabled))))
 	}
-
-	if len(r.Warnings) > 0 {
-		fmt.Fprintf(&b, "\nWarnings\n")
-		for _, warning := range r.Warnings {
-			fmt.Fprintf(&b, "  - %s\n", warning)
-		}
-	}
-
-	if len(r.Problems) > 0 {
-		fmt.Fprintf(&b, "\nProblems\n")
-		for _, problem := range r.Problems {
-			fmt.Fprintf(&b, "  - %s\n", problem)
-		}
-	}
-
+	section("Providers", providers)
+	section("Models", models)
+	section("Aliases", routes(r.Aliases))
+	section("Selectors", routes(r.Selectors))
+	section("Warnings", r.Warnings)
+	section("Problems", r.Problems)
 	return b.String()
 }
 
-func BuildReport(cfg *config.Config, registry *provider.Registry, warnings []string) (Report, error) {
-	if cfg == nil {
-		return Report{}, fmt.Errorf("config is required")
-	}
-
-	cat, err := catalog.Default()
-	if err != nil {
-		return Report{}, fmt.Errorf("load provider catalog: %w", err)
-	}
-
-	configured := configuredModels(cfg, cat)
-
-	report := Report{
-		Warnings: append([]string(nil), warnings...),
-	}
-
-	providerCounts := make(map[string]CountSummary)
-
-	modelIDs := make([]string, 0, len(configured))
-	for id := range configured {
-		modelIDs = append(modelIDs, id)
-	}
-	sort.Strings(modelIDs)
-
-	for _, id := range modelIDs {
-		model := configured[id]
-		runtimeEnabled := provider.ProviderRuntimeEnabled(model.Provider, cfg.Providers[model.Provider])
-		class, err := classForModel(model)
-		if err != nil {
-			report.Problems = append(report.Problems, fmt.Sprintf("%s: %v", model.ID, err))
-		}
-		incrementCounts(&report.Counts, class)
-		counts := providerCounts[model.Provider]
-		incrementCounts(&counts, class)
-		providerCounts[model.Provider] = counts
-
-		report.Models = append(report.Models, ModelSummary{
-			ID:                model.ID,
-			Provider:          model.Provider,
-			DisplayName:       model.DisplayName,
-			Modality:          string(model.Modality),
-			Status:            model.Status,
-			VerificationClass: model.VerificationClass,
-			RuntimeEnabled:    runtimeEnabled,
-		})
-	}
-
-	providerNames := make([]string, 0, len(cfg.Providers))
-	for name := range cfg.Providers {
-		providerNames = append(providerNames, name)
-	}
-	sort.Strings(providerNames)
-	for _, name := range providerNames {
-		report.Providers = append(report.Providers, ProviderSummary{
-			Name:           name,
-			RuntimeEnabled: provider.ProviderRuntimeEnabled(name, cfg.Providers[name]),
-			Counts:         providerCounts[name],
-		})
-	}
-
-	aliasNames := make([]string, 0, len(cfg.Routing.Aliases))
-	for name := range cfg.Routing.Aliases {
-		aliasNames = append(aliasNames, name)
-	}
-	sort.Strings(aliasNames)
-	for _, name := range aliasNames {
-		route, err := routeSummaryForName(cfg, configured, name, "alias")
-		if err != nil {
-			report.Problems = append(report.Problems, err.Error())
-			continue
-		}
-		report.Aliases = append(report.Aliases, route)
-	}
-
-	selectorNames := make([]string, 0, len(cfg.Routing.Selectors))
-	for name := range cfg.Routing.Selectors {
-		selectorNames = append(selectorNames, name)
-	}
-	sort.Strings(selectorNames)
-	for _, name := range selectorNames {
-		route, err := routeSummaryForName(cfg, configured, name, "selector")
-		if err != nil {
-			report.Problems = append(report.Problems, err.Error())
-			continue
-		}
-		report.Selectors = append(report.Selectors, route)
-	}
-
-	return report, nil
+// list leaves out what is unknown.
+func list(facts ...string) string {
+	return strings.Join(slices.DeleteFunc(facts, func(fact string) bool { return fact == "" }), ", ")
 }
 
-func configuredModels(cfg *config.Config, cat *catalog.Catalog) map[string]provider.Model {
-	out := make(map[string]provider.Model)
-	for providerName, providerCfg := range cfg.Providers {
-		for modelName, modelCfg := range providerCfg.Models {
-			id := providerName + "/" + modelName
-			model := provider.Model{
-				ID:           id,
-				Provider:     providerName,
-				Name:         modelName,
-				Modality:     modelCfg.Modality,
-				Capabilities: append([]modality.Capability(nil), modelCfg.Capabilities...),
-			}
-			if entry, ok := cat.Lookup(id); ok {
-				model.DisplayName = entry.DisplayName
-				model.Status = entry.Status
-				model.VerificationClass = entry.VerificationClass
-				model.DocURL = entry.DocURL
-				model.LastVerified = entry.LastVerified
-			}
-			out[id] = model
-		}
+func state(enabled bool) string {
+	if enabled {
+		return "enabled"
 	}
-	return out
-}
-
-func routeSummaryForName(cfg *config.Config, configured map[string]provider.Model, name string, kind string) (RouteSummary, error) {
-	model, err := resolveConfiguredModel(cfg, configured, name)
-	if err != nil {
-		return RouteSummary{}, fmt.Errorf("%s %q: %w", kind, name, err)
-	}
-	return RouteSummary{
-		Name:              name,
-		Kind:              kind,
-		ResolvesTo:        model.ID,
-		Provider:          model.Provider,
-		VerificationClass: model.VerificationClass,
-		Status:            model.Status,
-	}, nil
-}
-
-func resolveConfiguredModelWithRuntime(cfg *config.Config, registry *provider.Registry, configured map[string]provider.Model, name string) (provider.Model, error) {
-	if registry != nil {
-		if model, err := registry.ResolveModel(name); err == nil {
-			return model, nil
-		}
-		if target, ok := cfg.Routing.Aliases[name]; ok {
-			if model, err := registry.ResolveModel(target); err == nil {
-				return model, nil
-			}
-		}
-	}
-	return resolveConfiguredModel(cfg, configured, name)
-}
-
-func incrementCounts(counts *CountSummary, class Class) {
-	switch class {
-	case ClassStrict:
-		counts.Strict++
-	case ClassOptIn:
-		counts.OptIn++
-	case ClassSkipped:
-		counts.Skipped++
-	}
-}
-
-func resolveConfiguredModel(cfg *config.Config, configured map[string]provider.Model, name string) (provider.Model, error) {
-	if model, ok := configured[name]; ok {
-		return model, nil
-	}
-	if target, ok := cfg.Routing.Aliases[name]; ok {
-		model, ok := configured[target]
-		if !ok {
-			return provider.Model{}, fmt.Errorf("unknown alias: %s", name)
-		}
-		return model, nil
-	}
-	if selector, ok := cfg.Routing.Selectors[name]; ok {
-		return selectConfiguredModelForSelector(configured, name, selector)
-	}
-	return provider.Model{}, fmt.Errorf("unknown model: %s", name)
-}
-
-func selectConfiguredModelForSelector(configured map[string]provider.Model, alias string, selector config.RoutingSelector) (provider.Model, error) {
-	required := core.MergeCapabilities(selector.Capabilities, nil)
-	excludeProviders := core.ToSet(selector.ExcludeProviders)
-	allowedStatuses := core.ToSet(selector.Statuses)
-	allowedVerificationClasses := core.ToSet(selector.VerificationClasses)
-	providerPriority := core.ToPriorityMap(selector.Providers)
-
-	pickByName := func(name string) (provider.Model, bool) {
-		model, ok := configured[name]
-		if ok && modelMatchesSelector(model, selector.Modality, required, excludeProviders, allowedStatuses, allowedVerificationClasses, selector.Providers) {
-			return model, true
-		}
-		return provider.Model{}, false
-	}
-
-	for _, preferred := range selector.Prefer {
-		if model, ok := pickByName(preferred); ok {
-			return model, nil
-		}
-	}
-
-	candidates := make([]provider.Model, 0, len(configured))
-	for _, model := range configured {
-		if modelMatchesSelector(model, selector.Modality, required, excludeProviders, allowedStatuses, allowedVerificationClasses, selector.Providers) {
-			candidates = append(candidates, model)
-		}
-	}
-	if len(candidates) == 0 {
-		return provider.Model{}, fmt.Errorf("%w: %s", provider.ErrRouteNotResolved, alias)
-	}
-
-	slices.SortFunc(candidates, func(a, b provider.Model) int {
-		aRank := core.SelectorRank(a.Provider, providerPriority)
-		bRank := core.SelectorRank(b.Provider, providerPriority)
-		if aRank != bRank {
-			if aRank < bRank {
-				return -1
-			}
-			return 1
-		}
-		return strings.Compare(a.ID, b.ID)
-	})
-
-	return candidates[0], nil
-}
-
-func modelMatchesSelector(
-	model provider.Model,
-	requiredModality modality.Modality,
-	requiredCapabilities []modality.Capability,
-	excludeProviders map[string]struct{},
-	allowedStatuses map[string]struct{},
-	allowedVerificationClasses map[string]struct{},
-	allowedProviders []string,
-) bool {
-	if requiredModality != "" && model.Modality != requiredModality {
-		return false
-	}
-	if _, excluded := excludeProviders[model.Provider]; excluded {
-		return false
-	}
-	if len(allowedProviders) > 0 && !slices.Contains(allowedProviders, model.Provider) {
-		return false
-	}
-	if len(allowedStatuses) > 0 {
-		if _, ok := allowedStatuses[model.Status]; !ok {
-			return false
-		}
-	}
-	if len(allowedVerificationClasses) > 0 {
-		if _, ok := allowedVerificationClasses[model.VerificationClass]; !ok {
-			return false
-		}
-	}
-	for _, capability := range requiredCapabilities {
-		if !core.ContainsCapability(model.Capabilities, capability) {
-			return false
-		}
-	}
-	return true
+	return "disabled"
 }

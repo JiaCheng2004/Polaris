@@ -1,13 +1,33 @@
 package modality
 
-import "context"
+import (
+	"context"
+	"io"
+)
+
+// MaxVideoAssetBytes is the public gateway ceiling for one generated video.
+// Adapters may enforce a smaller provider-specific limit, but must never return
+// an asset larger than this boundary.
+const MaxVideoAssetBytes int64 = 512 << 20
 
 type VideoAdapter interface {
 	Generate(ctx context.Context, req *VideoRequest) (*VideoJob, error)
 	GetStatus(ctx context.Context, jobID string) (*VideoStatus, error)
 	Cancel(ctx context.Context, jobID string) error
+	// Download returns the video of a completed job. The status is the one that
+	// GetStatus has just returned.
 	Download(ctx context.Context, jobID string, status *VideoStatus) (*VideoAsset, error)
 }
+
+// The states of a video job. Adapters translate those of their provider.
+const (
+	VideoQueued        = "queued"
+	VideoProcessing    = "processing"
+	VideoCompleted     = "completed"
+	VideoFailed        = "failed"
+	VideoCanceled      = "canceled"
+	VideoIndeterminate = "indeterminate" // it is not known whether the provider accepted the job
+)
 
 type VideoRequest struct {
 	Model           string          `json:"model"`
@@ -18,16 +38,11 @@ type VideoRequest struct {
 	Resolution      string          `json:"resolution,omitempty"`
 	FirstFrame      string          `json:"first_frame,omitempty"`
 	ReferenceImages []string        `json:"reference_images,omitempty"`
-	FirstFrameFile  *FileSource     `json:"first_frame_file,omitempty"`
-	ReferenceFiles  []FileSource    `json:"reference_files,omitempty"`
 	WithAudio       bool            `json:"with_audio,omitempty"`
 
-	LastFrame           string       `json:"last_frame,omitempty"`
-	LastFrameFile       *FileSource  `json:"last_frame_file,omitempty"`
-	ReferenceVideos     []string     `json:"reference_videos,omitempty"`
-	ReferenceVideoFiles []FileSource `json:"reference_video_files,omitempty"`
-	Audio               string       `json:"audio,omitempty"`
-	AudioFile           *FileSource  `json:"audio_file,omitempty"`
+	LastFrame       string   `json:"last_frame,omitempty"`
+	ReferenceVideos []string `json:"reference_videos,omitempty"`
+	Audio           string   `json:"audio,omitempty"`
 }
 
 type VideoJob struct {
@@ -65,6 +80,12 @@ type VideoError struct {
 }
 
 type VideoAsset struct {
-	Data        []byte
-	ContentType string
+	// Body is an exclusively owned, single-use stream. A successful Download
+	// transfers Close ownership to its caller; failed Downloads close all
+	// provider and temporary resources before returning.
+	Body io.ReadCloser
+	// ContentLength is the validated number of bytes, or -1 when the upstream
+	// framing did not declare a trustworthy length.
+	ContentLength int64
+	ContentType   string
 }

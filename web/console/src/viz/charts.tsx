@@ -1,16 +1,13 @@
-import { useRef, useState, type ReactNode } from "react";
-import { useCountUp } from "../motion/hooks";
-import { useTheme } from "../state/theme";
+import { useState, type PointerEvent } from "react";
 
-// Formatters (tabular, compact).
 export const fmtInt = (n: number) =>
   Math.abs(n) >= 1000 ? Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format(n) : String(Math.round(n));
 export const fmtUSD = (n: number) =>
-  "$" + Intl.NumberFormat("en", { maximumFractionDigits: n < 10 ? 4 : 2 }).format(n);
+  "$" + Intl.NumberFormat("en", { minimumFractionDigits: 2, maximumFractionDigits: n < 10 ? 4 : 2 }).format(n);
 export const fmtPct = (n: number) => (n * 100).toFixed(n < 0.1 ? 2 : 1) + "%";
 export const fmtMs = (n: number) => (n >= 1000 ? (n / 1000).toFixed(2) + "s" : Math.round(n) + "ms");
 
-/* ---------- Stat tile (value + delta + optional sparkline) ---------- */
+/** One number with its label, and optionally a small line of its history. */
 export function StatTile({
   label,
   value,
@@ -24,11 +21,8 @@ export function StatTile({
   spark?: number[];
   tone?: string;
 }) {
-  const { mode } = useTheme();
-  const ref = useCountUp(value, format, mode === "standard");
   return (
     <div
-      data-reveal=""
       style={{
         background: "var(--surface-1)",
         border: "1px solid var(--border)",
@@ -45,188 +39,127 @@ export function StatTile({
         className="num"
         style={{ fontSize: "clamp(22px, 3.2cqw, 30px)", fontWeight: 700, color: tone ?? "var(--text-1)", lineHeight: 1.1 }}
       >
-        <span ref={ref}>{format(value)}</span>
+        <span>{format(value)}</span>
       </div>
       {spark && spark.length > 1 && <Sparkline data={spark} />}
     </div>
   );
 }
 
-/* ---------- Sparkline ---------- */
-export function Sparkline({ data, height = 26 }: { data: number[]; height?: number }) {
-  const w = 120;
-  const max = Math.max(...data, 1);
-  const min = Math.min(...data, 0);
-  const span = max - min || 1;
-  const pts = data
-    .map((d, i) => `${(i / (data.length - 1)) * w},${height - ((d - min) / span) * (height - 2) - 1}`)
+function Sparkline({ data }: { data: number[] }) {
+  const width = 120;
+  const height = 26;
+  const max = Math.max(...data) || 1;
+  const points = data
+    .map((value, i) => `${(i / (data.length - 1)) * width},${height - 1 - (value / max) * (height - 2)}`)
     .join(" ");
   return (
-    <svg width="100%" height={height} viewBox={`0 0 ${w} ${height}`} preserveAspectRatio="none" aria-hidden>
-      <polyline points={pts} fill="none" stroke="var(--series-1)" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />
+    <svg width="100%" height={height} viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" aria-hidden>
+      <polyline points={points} fill="none" stroke="var(--series-1)" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />
     </svg>
   );
 }
 
-/* ---------- Meter (track + fill, thresholded) ---------- */
-export function Meter({
-  value,
-  max,
-  label,
-  valueText,
-  tone,
-}: {
-  value: number;
-  max: number;
-  label?: ReactNode;
-  valueText?: string;
-  tone?: string;
-}) {
-  const pct = max > 0 ? Math.min(1, value / max) : 0;
-  const color = tone ?? (pct >= 1 ? "var(--status-critical)" : pct >= 0.8 ? "var(--status-warning)" : "var(--series-1)");
-  return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
-      {(label || valueText) && (
-        <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}>
-          <span className="meta">{label}</span>
-          <span className="num" style={{ color: "var(--text-1)" }}>
-            {valueText}
-          </span>
-        </div>
-      )}
-      <div style={{ height: 6, background: "var(--surface-inset)", borderRadius: 3, overflow: "hidden" }}>
-        <div style={{ width: `${pct * 100}%`, height: "100%", background: color, transition: "width .4s var(--ease)" }} />
-      </div>
-    </div>
-  );
-}
-
-/* ---------- Horizontal bar list (top-N by magnitude, sequential) ---------- */
+/** Horizontal bars. The longest one fills the width. */
 export function BarList({
   items,
-  format = fmtInt,
+  format,
 }: {
   items: { label: string; value: number }[];
-  format?: (n: number) => string;
+  format: (n: number) => string;
 }) {
-  const max = Math.max(...items.map((i) => i.value), 1);
+  const max = Math.max(...items.map((item) => item.value)) || 1;
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-      {items.map((it) => (
-        <div key={it.label} style={{ display: "grid", gridTemplateColumns: "minmax(90px, 34%) 1fr auto", gap: 10, alignItems: "center" }}>
-          <span style={{ fontSize: 12, color: "var(--text-2)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={it.label}>
-            {it.label}
-          </span>
-          <div style={{ height: 8, background: "var(--surface-inset)", borderRadius: 2 }}>
-            <div style={{ width: `${(it.value / max) * 100}%`, height: "100%", background: "var(--series-1)", borderRadius: 2, transition: "width .4s var(--ease)" }} />
+    <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+      {items.map((item) => (
+        <div key={item.label}>
+          <div style={{ display: "flex", justifyContent: "space-between", gap: 10, marginBottom: 4, fontSize: 12 }}>
+            <span style={{ color: "var(--text-2)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={item.label}>
+              {item.label}
+            </span>
+            <span className="num" style={{ color: "var(--text-1)" }}>{format(item.value)}</span>
           </div>
-          <span className="num" style={{ fontSize: 12, color: "var(--text-1)" }}>
-            {format(it.value)}
-          </span>
+          <div style={{ height: 6, background: "var(--surface-inset)", borderRadius: 2 }}>
+            <div style={{ width: `${(item.value / max) * 100}%`, height: "100%", background: "var(--series-1)", borderRadius: 2, transition: "width .4s var(--ease)" }} />
+          </div>
         </div>
       ))}
     </div>
   );
 }
 
-/* ---------- Time series (single or multi line, hover crosshair) ---------- */
-export interface Series {
-  name: string;
-  color: string;
-  points: { x: number; y: number }[]; // x = epoch ms
+export interface Point {
+  /** Milliseconds since 1970. */
+  x: number;
+  y: number;
 }
-export function TimeSeries({
-  series,
-  height = 180,
-  format = fmtInt,
-}: {
-  series: Series[];
-  height?: number;
-  format?: (n: number) => string;
-}) {
-  const ref = useRef<SVGSVGElement>(null);
-  const [hover, setHover] = useState<number | null>(null);
-  const W = 640;
-  const H = height;
-  const padL = 44;
-  const padB = 22;
-  const padT = 8;
-  const padR = 8;
 
-  const allX = series.flatMap((s) => s.points.map((p) => p.x));
-  const allY = series.flatMap((s) => s.points.map((p) => p.y));
-  if (allX.length === 0) return <div className="meta" style={{ padding: 24 }}>No data in range.</div>;
-  const minX = Math.min(...allX);
-  const maxX = Math.max(...allX) || minX + 1;
-  const maxY = Math.max(...allY, 1);
-  const sx = (x: number) => padL + ((x - minX) / (maxX - minX || 1)) * (W - padL - padR);
-  const sy = (y: number) => H - padB - (y / maxY) * (H - padT - padB);
+const WIDTH = 640;
+const HEIGHT = 230;
+const MARGIN = { top: 8, right: 8, bottom: 22, left: 44 };
 
-  const xs = series[0]?.points.map((p) => p.x) ?? [];
-  const onMove = (e: React.PointerEvent) => {
-    const svg = ref.current;
-    if (!svg || xs.length === 0) return;
-    const rect = svg.getBoundingClientRect();
-    const px = ((e.clientX - rect.left) / rect.width) * W;
-    let nearest = 0;
-    let best = Infinity;
-    xs.forEach((x, i) => {
-      const d = Math.abs(sx(x) - px);
-      if (d < best) { best = d; nearest = i; }
-    });
-    setHover(nearest);
+/** Line of counts over time. Pointing at it shows the value of the nearest day. */
+export function TimeSeries({ label, points }: { label: string; points: Point[] }) {
+  const [hoverIndex, setHoverIndex] = useState<number | null>(null);
+  if (points.length === 0) return <div className="meta" style={{ padding: 24 }}>No data in range.</div>;
+
+  const minX = Math.min(...points.map((point) => point.x));
+  const maxX = Math.max(...points.map((point) => point.x));
+  const maxY = Math.max(...points.map((point) => point.y), 1);
+  const scaleX = (x: number) =>
+    MARGIN.left + ((x - minX) / (maxX - minX || 1)) * (WIDTH - MARGIN.left - MARGIN.right);
+  const scaleY = (y: number) => HEIGHT - MARGIN.bottom - (y / maxY) * (HEIGHT - MARGIN.top - MARGIN.bottom);
+
+  const onPointerMove = (event: PointerEvent<SVGSVGElement>) => {
+    const box = event.currentTarget.getBoundingClientRect();
+    const pointer = ((event.clientX - box.left) / box.width) * WIDTH;
+    const distances = points.map((point) => Math.abs(scaleX(point.x) - pointer));
+    setHoverIndex(distances.indexOf(Math.min(...distances)));
   };
 
-  const ticks = [0, 0.5, 1].map((f) => Math.round(maxY * f));
+  const hovered = hoverIndex === null ? undefined : points[hoverIndex];
+  // A line needs two points. A single one is always marked.
+  const marked = hovered ?? (points.length === 1 ? points[0] : undefined);
+  const ticks = [0, Math.round(maxY / 2), maxY];
 
   return (
     <div>
       <svg
-        ref={ref}
-        viewBox={`0 0 ${W} ${H}`}
+        viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
         width="100%"
-        height={H}
+        height={HEIGHT}
         role="img"
-        onPointerMove={onMove}
-        onPointerLeave={() => setHover(null)}
+        aria-label={label}
+        onPointerMove={onPointerMove}
+        onPointerLeave={() => setHoverIndex(null)}
         style={{ display: "block", touchAction: "none" }}
       >
-        {ticks.map((t, i) => (
+        {ticks.map((tick, i) => (
           <g key={i}>
-            <line x1={padL} x2={W - padR} y1={sy(t)} y2={sy(t)} stroke="var(--viz-grid)" strokeWidth={1} />
-            <text x={padL - 6} y={sy(t) + 3} textAnchor="end" fontSize={9} fill="var(--viz-ink-2)" className="num">
-              {fmtInt(t)}
+            <line x1={MARGIN.left} x2={WIDTH - MARGIN.right} y1={scaleY(tick)} y2={scaleY(tick)} stroke="var(--viz-grid)" strokeWidth={1} />
+            <text x={MARGIN.left - 6} y={scaleY(tick) + 3} textAnchor="end" fontSize={9} fill="var(--viz-ink-2)" className="num">
+              {fmtInt(tick)}
             </text>
           </g>
         ))}
-        {series.map((s) => (
-          <polyline
-            key={s.name}
-            fill="none"
-            stroke={s.color}
-            strokeWidth={2}
-            vectorEffect="non-scaling-stroke"
-            points={s.points.map((p) => `${sx(p.x)},${sy(p.y)}`).join(" ")}
-          />
-        ))}
-        {hover !== null && xs[hover] !== undefined && (
-          <line x1={sx(xs[hover])} x2={sx(xs[hover])} y1={padT} y2={H - padB} stroke="var(--border-strong)" strokeWidth={1} />
+        <polyline
+          fill="none"
+          stroke="var(--series-1)"
+          strokeWidth={2}
+          vectorEffect="non-scaling-stroke"
+          points={points.map((point) => `${scaleX(point.x)},${scaleY(point.y)}`).join(" ")}
+        />
+        {hovered && (
+          <line x1={scaleX(hovered.x)} x2={scaleX(hovered.x)} y1={MARGIN.top} y2={HEIGHT - MARGIN.bottom} stroke="var(--border-strong)" strokeWidth={1} />
         )}
-        {hover !== null &&
-          series.map((s) => {
-            const p = s.points[hover];
-            if (!p) return null;
-            return <circle key={s.name} cx={sx(p.x)} cy={sy(p.y)} r={3} fill={s.color} stroke="var(--viz-surface)" strokeWidth={1.5} />;
-          })}
+        {marked && (
+          <circle cx={scaleX(marked.x)} cy={scaleY(marked.y)} r={3} fill="var(--series-1)" stroke="var(--viz-surface)" strokeWidth={1.5} />
+        )}
       </svg>
-      {hover !== null && xs[hover] !== undefined && (
+      {hovered && (
         <div className="mono" style={{ fontSize: 11, color: "var(--text-2)", marginTop: 4 }}>
-          {new Date(xs[hover]).toISOString().slice(0, 10)} —{" "}
-          {series.map((s) => (
-            <span key={s.name} style={{ marginRight: 10 }}>
-              <span style={{ color: s.color }}>■</span> {s.name} {format(s.points[hover]?.y ?? 0)}
-            </span>
-          ))}
+          {new Date(hovered.x).toISOString().slice(0, 10)} —{" "}
+          <span style={{ color: "var(--series-1)" }}>■</span> {label} {fmtInt(hovered.y)}
         </div>
       )}
     </div>

@@ -2,20 +2,25 @@
 
 ## Supported versions
 
-Security fixes are provided for the latest minor release line.
+| Version | Security fixes |
+| --- | --- |
+| the latest `0.1.x` | yes, as a new patch version |
+| `main` | arrive here first, but it is not meant for production |
+| older versions and commits | no |
 
-| Version | Supported |
-|---------|-----------|
-| 1.0.x   | ✅        |
-| < 1.0   | ❌        |
+Evaluation configurations are not supported for public or multi-tenant exposure.
 
 ## Reporting a vulnerability
 
-**Please do not open a public issue for security vulnerabilities.**
+> [!CAUTION]
+> Please do not open a public issue for security vulnerabilities.
 
-Report privately through GitHub's [private vulnerability reporting](https://docs.github.com/en/code-security/security-advisories/guidance-on-reporting-and-writing-information-about-vulnerabilities/privately-reporting-a-security-vulnerability)
-("Report a vulnerability" under the repository's **Security** tab), or email the
-maintainers if that is unavailable.
+Report privately through GitHub's
+[private vulnerability reporting](https://github.com/JiaCheng2004/Polaris/security/advisories/new)
+("Report a vulnerability" under the repository's **Security** tab). If GitHub
+cannot open the form, contact the maintainer through their GitHub profile to
+request a private channel; do not include vulnerability details in a public
+issue or discussion.
 
 Please include:
 
@@ -33,13 +38,18 @@ Please include:
 
 ## Scope
 
-In scope: the gateway (`cmd/polaris`, `internal/**`), the Go SDK (`pkg/client`),
-the published container image, and release artifacts. Out of scope: issues in
-third-party providers reached through the gateway, and misconfigurations that
-contradict the documented security guidance (for example, disabling auth or
-exposing admin endpoints publicly).
+In scope: the gateway (`cmd/polaris`, `internal/**`), the Go and TypeScript SDKs,
+the administrative console, supported container images, contracts, and the
+build/release supply chain. Out of scope: vulnerabilities wholly inside an
+upstream provider, and deployments that contradict the documented security
+boundary (for example, public evaluation mode, disabled authentication, or a
+public readiness/metrics listener). A Polaris bug that mishandles an upstream
+failure, credential, redirect, or payload remains in scope.
 
 ## Hardening references
 
-See `docs/AUTHENTICATION.md` and `docs/CONFIGURATION.md` for auth modes, API-key
-hashing, rate-limit cost controls, and CORS guidance.
+- [Authentication](./docs/AUTHENTICATION.md): keys and how they are stored,
+  permissions, web pages, and a checklist
+- [Configuration](./docs/CONFIGURATION.md#production): what production requires
+- [Verify a release](./docs/RELEASE_RUNBOOK.md#verify-a-release) before you
+  install it

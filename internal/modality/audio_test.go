@@ -64,7 +64,7 @@ func TestAudioServerEventJSONRoundTrip(t *testing.T) {
 			Object:       "audio.session",
 			Model:        "openai/realtime-voice",
 			ExpiresAt:    1712699999,
-			WebSocketURL: "wss://gateway.example/v1/audio/sessions/audsess_123/ws",
+			WebSocketURL: "wss://gateway.example/v1/realtime/sessions/audsess_123/ws",
 			ClientSecret: "audsec_123",
 		},
 		ResponseID: "resp_123",

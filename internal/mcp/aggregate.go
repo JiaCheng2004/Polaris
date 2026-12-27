@@ -3,103 +3,109 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
-	"time"
+
+	"github.com/JiaCheng2004/Polaris/internal/obs"
+	"go.opentelemetry.io/otel/attribute"
 )
 
-// namespaceSep separates a binding namespace from a tool name in aggregate lists.
-const namespaceSep = ":"
+// nameSeparator stands between the name of a source and the name of its tool. Providers of
+// models accept only letters, digits, "_" and "-" in the name of a tool.
+const nameSeparator = "_"
 
-type aggregateSource struct {
-	prefix string // "" = local (unprefixed); otherwise the binding id
-	source ToolSource
+// Source is a part of an Aggregate. Its tools are called "name_tool" there. In the gateway,
+// the name is the ID of an MCP binding.
+type Source struct {
+	Name  string
+	Tools ToolSource
 }
 
-// Aggregate merges several ToolSources into one. Upstream tools are namespaced
-// `{prefix}:{tool}`; the local source (prefix "") stays bare. tools/list results
-// are cached per source with a TTL and refreshed lazily; a failing upstream is
-// skipped, never sinking the whole aggregate.
+// use calls the source inside of a span, which shows how long it took.
+func (s Source) use(ctx context.Context, call func(ctx context.Context) error) error {
+	ctx, span := obs.StartInternalSpan(ctx, "mcp.source", attribute.String("polaris.mcp_binding_id", s.Name))
+	defer span.End()
+	err := call(ctx)
+	obs.RecordSpanError(span, err)
+	return err
+}
+
+// Aggregate offers the tools of several sources as one.
 type Aggregate struct {
-	sources []aggregateSource
-	ttl     time.Duration
-
-	mu    sync.Mutex
-	cache map[string]cachedTools
-	now   func() time.Time
+	Sources []Source
 }
 
-type cachedTools struct {
-	tools   []Tool
-	expires time.Time
+// PartialError says that the tools of some sources are missing from a list, or are
+// not all there.
+type PartialError struct {
+	failed map[string]error
 }
 
-// NewAggregate builds an aggregate with a per-source tools/list cache TTL (0 =
-// no caching).
-func NewAggregate(ttl time.Duration) *Aggregate {
-	return &Aggregate{ttl: ttl, cache: map[string]cachedTools{}, now: time.Now}
+// Sources returns the names of these sources in order.
+func (e *PartialError) Sources() []string { return slices.Sorted(maps.Keys(e.failed)) }
+
+func (e *PartialError) Error() string {
+	var reasons []string
+	for _, name := range e.Sources() {
+		reasons = append(reasons, fmt.Sprintf("source %q: %v", name, e.failed[name]))
+	}
+	return strings.Join(reasons, "; ")
 }
 
-// Add registers a source under a namespace prefix ("" for the local source).
-func (a *Aggregate) Add(prefix string, source ToolSource) {
-	a.sources = append(a.sources, aggregateSource{prefix: prefix, source: source})
+// ListTools asks all sources at the same time. If some of them fail, it returns the tools
+// of the others and a *PartialError; if all fail, only an error.
+func (a *Aggregate) ListTools(ctx context.Context) ([]Tool, error) {
+	lists := make([][]Tool, len(a.Sources))
+	errs := make([]error, len(a.Sources))
+	var group sync.WaitGroup
+	for i, source := range a.Sources {
+		group.Go(func() {
+			errs[i] = source.use(ctx, func(ctx context.Context) (err error) {
+				lists[i], err = source.Tools.ListTools(ctx)
+				return err
+			})
+		})
+	}
+	group.Wait()
+
+	tools := []Tool{}
+	failed := map[string]error{}
+	for i, source := range a.Sources {
+		if errs[i] != nil {
+			failed[source.Name] = errs[i]
+		}
+		for _, tool := range lists[i] {
+			tool.Name = source.Name + nameSeparator + tool.Name
+			tools = append(tools, tool)
+		}
+	}
+	if len(failed) == 0 {
+		return tools, nil
+	}
+	partial := &PartialError{failed: failed}
+	if !slices.Contains(errs, nil) {
+		return nil, errors.New(partial.Error())
+	}
+	return tools, partial
 }
 
-// ListTools merges every source's tools, namespacing prefixed sources.
-func (a *Aggregate) ListTools(ctx context.Context, _ string) ([]Tool, string, error) {
-	all := make([]Tool, 0)
-	for _, s := range a.sources {
-		tools, err := a.listCached(ctx, s)
-		if err != nil {
+// CallTool passes the call to the source that the name of the tool starts with.
+func (a *Aggregate) CallTool(ctx context.Context, name string, arguments json.RawMessage) (ToolResult, error) {
+	for _, source := range a.Sources {
+		tool, ok := strings.CutPrefix(name, source.Name+nameSeparator)
+		if !ok {
 			continue
 		}
-		for _, t := range tools {
-			if s.prefix != "" {
-				t.Name = s.prefix + namespaceSep + t.Name
-			}
-			all = append(all, t)
-		}
+		var result ToolResult
+		err := source.use(ctx, func(ctx context.Context) (err error) {
+			result, err = source.Tools.CallTool(ctx, tool, arguments)
+			return err
+		})
+		return result, err
 	}
-	return all, "", nil
-}
-
-func (a *Aggregate) listCached(ctx context.Context, s aggregateSource) ([]Tool, error) {
-	if a.ttl > 0 {
-		a.mu.Lock()
-		if c, ok := a.cache[s.prefix]; ok && a.now().Before(c.expires) {
-			tools := c.tools
-			a.mu.Unlock()
-			return tools, nil
-		}
-		a.mu.Unlock()
-	}
-	tools, _, err := s.source.ListTools(ctx, "")
-	if err != nil {
-		return nil, err
-	}
-	if a.ttl > 0 {
-		a.mu.Lock()
-		a.cache[s.prefix] = cachedTools{tools: tools, expires: a.now().Add(a.ttl)}
-		a.mu.Unlock()
-	}
-	return tools, nil
-}
-
-// CallTool routes by the namespace prefix; a bare name goes to the local source.
-func (a *Aggregate) CallTool(ctx context.Context, name string, arguments json.RawMessage) (ToolResult, error) {
-	prefix, bare := splitNamespace(name)
-	for _, s := range a.sources {
-		if s.prefix == prefix {
-			return s.source.CallTool(ctx, bare, arguments)
-		}
-	}
-	return ToolResult{}, fmt.Errorf("unknown tool: %s", name)
-}
-
-func splitNamespace(name string) (prefix, bare string) {
-	if i := strings.Index(name, namespaceSep); i > 0 {
-		return name[:i], name[i+1:]
-	}
-	return "", name
+	return ToolResult{}, UnknownTool(name)
 }

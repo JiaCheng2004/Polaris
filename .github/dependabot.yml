@@ -1,32 +1,78 @@
 version: 2
+
+# New versions wait, so that others find their faults first. Security updates do not wait.
+# Not updated here: the Go tools in scripts/tool.sh, and buildx, cosign and syft in release.yml.
 updates:
   - package-ecosystem: gomod
     directory: /
     schedule:
       interval: weekly
-    open-pull-requests-limit: 10
+    cooldown:
+      default-days: 7
+      semver-major-days: 30
+    commit-message:
+      prefix: deps(go)
     groups:
       opentelemetry:
-        patterns:
-          - go.opentelemetry.io/*
+        patterns: ["go.opentelemetry.io/*"]
       golang-x:
-        patterns:
-          - golang.org/x/*
+        patterns: ["golang.org/x/*"]
       minor-and-patch:
-        update-types:
-          - minor
-          - patch
+        update-types: [minor, patch]
+
+  - package-ecosystem: npm
+    directories: [/sdk/typescript, /web/console, /tools/contracts]
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+      semver-major-days: 30
+    commit-message:
+      prefix: deps(npm)
+    groups:
+      production:
+        dependency-type: production
+      development:
+        dependency-type: development
+
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: deps(python)
+    groups:
+      tools:
+        patterns: ["*"]
 
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: deps(actions)
     groups:
       actions:
-        patterns:
-          - "*"
+        patterns: ["*"]
 
   - package-ecosystem: docker
+    directories: [/deployments, /web/console]
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: deps(images)
+
+  - package-ecosystem: docker-compose
     directory: /deployments
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: deps(images)

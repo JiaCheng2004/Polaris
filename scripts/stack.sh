@@ -1,162 +1,83 @@
 #!/usr/bin/env bash
-
+# Usage: scripts/stack.sh COMMAND [STACK] [ARGUMENT...]
+#
+# Runs one of the Compose stacks. Arguments go to docker compose.
+#
+#   up         build and start the stack in the background, and wait until it is ready
+#   down       stop and remove it; with --volumes also its data
+#   restart    down, then up
+#   logs, ps   follow its logs, or list its containers
+#   run        run one service, for example: run prod polaris --migrate
+#   bootstrap  create the project of the dev stack and its API key
+#   config     show the complete Compose file; with --quiet only check it
+#
+# Stacks: local (SQLite, no authentication; the default), dev (the production configuration with
+# all its services) and prod (the gateway alone). STACK=dev selects one, too. The variables come
+# from the shell or from .env, see .env.example.
 set -euo pipefail
+cd "$(dirname "$0")/.."
 
-script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-repo_root="$(cd "${script_dir}/.." && pwd)"
-
-usage() {
-  cat <<'EOF'
-Usage: scripts/stack.sh <command> [stack] [-- extra docker compose args]
-
-Commands:
-  up         Build and start the selected stack in detached mode
-  down       Stop and remove the selected stack
-  restart    Restart the selected stack
-  logs       Follow logs for the selected stack
-  ps         Show container status for the selected stack
-  config     Render the effective Compose config for the selected stack
-  validate   Validate the effective Compose config without rendering it
-  pull       Pull images for the selected stack
-
-Stacks:
-  local      Current local runtime: Polaris + SQLite volume
-  prod       Production-shaped stack: Polaris + PostgreSQL + Redis
-  dev        Dev tooling stack: prod stack + Prometheus + Grafana + pgAdmin
-
-Examples:
-  ./scripts/stack.sh up local
-  ./scripts/stack.sh logs dev
-  STACK=prod ./scripts/stack.sh config
-
-Environment:
-  STACK                 Default stack when omitted. Defaults to local.
-  COMPOSE_PROJECT_NAME  Base Compose project name. Defaults to polaris.
-  POLARIS_PORT          Host port for Polaris. Defaults to 8080.
-
-If .env exists at the repo root, it is passed to docker compose automatically.
-EOF
-}
-
-require_compose() {
-  if ! command -v docker >/dev/null 2>&1; then
-    echo "docker is required" >&2
-    exit 1
-  fi
-  if ! docker compose version >/dev/null 2>&1; then
-    echo "docker compose is required" >&2
-    exit 1
-  fi
-}
-
-stack_file() {
-  case "$1" in
-    local)
-      printf "%s/deployments/docker-compose.local.yml" "${repo_root}"
-      ;;
-    prod|production)
-      printf "%s/deployments/docker-compose.yml" "${repo_root}"
-      ;;
-    dev)
-      printf "%s/deployments/docker-compose.dev.yml" "${repo_root}"
-      ;;
-    *)
-      echo "unknown stack: $1" >&2
-      exit 1
-      ;;
-  esac
-}
-
-normalize_stack() {
-  case "$1" in
-    production)
-      printf "prod"
-      ;;
-    *)
-      printf "%s" "$1"
-      ;;
-  esac
-}
+command="${1:-help}"
+shift || true
+stack="${STACK:-local}"
+case "${1:-}" in
+  local | dev | prod)
+    stack="$1"
+    shift
+    ;;
+esac
+case "$stack" in
+  local | dev) file="deployments/docker-compose.$stack.yml" ;;
+  prod) file=deployments/docker-compose.yml ;;
+  *)
+    echo "There is no stack $stack, only local, dev and prod." >&2
+    exit 2
+    ;;
+esac
 
 compose() {
-  local stack="$1"
-  shift
-
-  local compose_file
-  compose_file="$(stack_file "${stack}")"
-
-  local project_base="${COMPOSE_PROJECT_NAME:-polaris}"
-  local project_name="${project_base}-$(normalize_stack "${stack}")"
-  local -a args=(
-    --project-directory "${repo_root}"
-    --project-name "${project_name}"
-    -f "${compose_file}"
-  )
-
-  if [[ -f "${repo_root}/.env" ]]; then
-    args+=(--env-file "${repo_root}/.env")
-  fi
-
-  docker compose "${args[@]}" "$@"
+  docker compose --project-directory . --project-name "${COMPOSE_PROJECT_NAME:-polaris}-$stack" --file "$file" "$@"
 }
 
-main() {
-  local command="${1:-}"
-  shift || true
-
-  if [[ -z "${command}" ]]; then
-    usage
-    exit 1
+# start says why the gateway does not run, which can also keep other services from starting.
+start() {
+  if [ $# -gt 0 ]; then
+    compose up --build --detach "$@"
+    return
   fi
-
-  local stack="${STACK:-local}"
-  if [[ $# -gt 0 ]]; then
-    case "$1" in
-      local|prod|production|dev)
-        stack="$1"
-        shift
-        ;;
-    esac
+  compose build
+  if compose up --detach && compose up --detach --wait --wait-timeout 90 polaris >/dev/null 2>&1; then
+    echo "Polaris is ready at http://$(compose port polaris 8080)."
+    return
   fi
-  stack="$(normalize_stack "${stack}")"
-
-  require_compose
-
-  case "${command}" in
-    up)
-      compose "${stack}" up --build -d "$@"
-      ;;
-    down)
-      compose "${stack}" down "$@"
-      ;;
-    restart)
-      compose "${stack}" down
-      compose "${stack}" up --build -d "$@"
-      ;;
-    logs)
-      compose "${stack}" logs -f "$@"
-      ;;
-    ps)
-      compose "${stack}" ps "$@"
-      ;;
-    config)
-      compose "${stack}" config "$@"
-      ;;
-    validate)
-      compose "${stack}" config --quiet "$@"
-      ;;
-    pull)
-      compose "${stack}" pull "$@"
-      ;;
-    -h|--help|help)
-      usage
-      ;;
-    *)
-      echo "unknown command: ${command}" >&2
-      usage
-      exit 1
-      ;;
-  esac
+  compose logs --no-color --no-log-prefix polaris | grep -v '"level":"INFO"' | tail -n 12 >&2 || true
+  echo "Polaris is not ready. The end of its log is above." >&2
+  exit 1
 }
 
-main "$@"
+case "$command" in
+  up) start "$@" ;;
+  # Also the services that only a profile starts.
+  down | ps) compose --profile "*" "$command" "$@" ;;
+  logs) compose --profile "*" logs --follow "$@" ;;
+  config) compose --profile "*" config "$@" ;;
+  run) compose run --build --rm "$@" ;;
+  restart)
+    compose --profile "*" down
+    start "$@"
+    ;;
+  bootstrap)
+    [ "$stack" = dev ] || {
+      echo "docs/AUTHENTICATION.md explains how to create projects in production." >&2
+      exit 2
+    }
+    mkdir -p tmp/bootstrap
+    compose run --build --rm --user "$(id -u):$(id -g)" bootstrap "$@"
+    echo "The administrator's API key is in tmp/bootstrap/project-admin.json."
+    ;;
+  help | --help | -h) sed -n '2,/^set/{s/^# \{0,1\}//;/^set/!p;}' "$0" ;;
+  *)
+    echo "There is no command $command, see scripts/stack.sh help." >&2
+    exit 2
+    ;;
+esac

@@ -1,11 +1,4 @@
-// Command chat is a runnable example: a single chat completion through a Polaris
-// gateway using the Go SDK. Configure it with the environment:
-//
-//	POLARIS_BASE_URL   gateway URL (default http://localhost:8080)
-//	POLARIS_API_KEY    API key for the gateway
-//	POLARIS_MODEL      model as "provider/model" (default openai/gpt-4o)
-//
-//	go run ./examples/go/chat
+// Command chat asks a model and prints the answer. See examples/README.md.
 package main
 
 import (
@@ -36,29 +29,48 @@ func run() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
-	resp, err := c.CreateChatCompletion(ctx, &client.ChatCompletionRequest{
-		Model: getenv("POLARIS_MODEL", "openai/gpt-4o"),
-		Messages: []client.ChatMessage{
-			{Role: "system", Content: client.NewTextContent("You are concise.")},
-			{Role: "user", Content: client.NewTextContent("Say hello in one word.")},
+	text := "Say hello in one word."
+	response, err := c.CreateInteraction(ctx, &client.InteractionRequest{
+		ProtocolVersion: client.CanonicalProtocolVersion,
+		Model:           getenv("POLARIS_MODEL", "default-chat"),
+		Input: []client.InteractionItem{{
+			ID:   "message_1",
+			Type: client.InteractionItemTypeMessage,
+			Message: &client.InteractionMessage{
+				Role: client.InteractionRoleUser,
+				Content: []client.InteractionContentPart{{
+					Type: client.InteractionContentTypeInputText,
+					Text: &text,
+				}},
+			},
+		}},
+		Output: client.OutputSpec{
+			Modalities: []client.OutputModality{client.OutputModalityText},
+			Text:       &client.TextOutputSpec{Format: client.TextFormatText},
 		},
+		Execution: client.ExecutionPolicy{Loss: client.LossPolicy{Mode: client.LossPolicyError}},
 	})
 	if err != nil {
-		return fmt.Errorf("chat completion: %w", err)
+		return fmt.Errorf("create interaction: %w", err)
 	}
-	if len(resp.Choices) == 0 {
-		return fmt.Errorf("no choices returned")
+
+	for _, item := range response.Output {
+		if item.Message == nil {
+			continue
+		}
+		for _, part := range item.Message.Content {
+			if part.Type == client.InteractionContentTypeOutputText && part.Text != nil {
+				fmt.Print(*part.Text)
+			}
+		}
 	}
-	if text := resp.Choices[0].Message.Content.Text; text != nil {
-		fmt.Println(*text)
-	}
-	fmt.Printf("[tokens in/out: %d/%d]\n", resp.Usage.PromptTokens, resp.Usage.CompletionTokens)
+	fmt.Printf("\n[usage: %s, records: %d]\n", response.Usage.Completeness, len(response.Usage.Records))
 	return nil
 }
 
 func getenv(key, fallback string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
+	if value := os.Getenv(key); value != "" {
+		return value
 	}
 	return fallback
 }

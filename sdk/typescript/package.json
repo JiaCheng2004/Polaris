@@ -1,7 +1,7 @@
 {
-  "name": "@polaris/sdk",
-  "version": "1.0.0",
-  "description": "Official TypeScript SDK for the Polaris AI gateway — one typed, OpenAI-compatible client for chat, embeddings, images, audio, and more.",
+  "name": "@jiacheng2004/polaris",
+  "version": "0.1.0",
+  "description": "Official TypeScript SDK for the Polaris multimodal AI gateway and canonical interactions protocol.",
   "license": "Apache-2.0",
   "type": "module",
   "sideEffects": false,
@@ -10,42 +10,70 @@
   "types": "./dist/index.d.ts",
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.js",
-      "require": "./dist/index.cjs"
-    }
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      },
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
   },
   "files": [
     "dist",
+    "LICENSE",
+    "NOTICE",
+    "THIRD_PARTY_NOTICES.txt",
     "README.md"
   ],
   "repository": {
     "type": "git",
-    "url": "https://github.com/JiaCheng2004/Polaris.git",
+    "url": "git+https://github.com/JiaCheng2004/Polaris.git",
     "directory": "sdk/typescript"
   },
   "homepage": "https://github.com/JiaCheng2004/Polaris/tree/main/sdk/typescript",
+  "bugs": {
+    "url": "https://github.com/JiaCheng2004/Polaris/issues"
+  },
   "keywords": [
     "polaris",
     "ai",
     "gateway",
+    "multimodal",
+    "interactions",
     "llm",
     "openai",
     "sdk"
   ],
   "engines": {
-    "node": ">=18"
+    "node": ">=22.0.0"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
   },
   "scripts": {
-    "generate": "openapi-ts",
+    "generate": "openapi-ts && node scripts/normalize-generated.mjs",
     "build": "tsup",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
   "devDependencies": {
     "@hey-api/openapi-ts": "^0.99.0",
-    "tsup": "^8.5.1",
-    "typescript": "^5.9.3",
-    "vitest": "^4.1.10"
+    "@types/node": "^22.20.8",
+    "@typescript/native": "npm:typescript@^7.1.2",
+    "tsup": "^9.0.0",
+    "typescript": "npm:@typescript/typescript6@^6.0.2",
+    "vitest": "^5.1.2"
+  },
+  "overrides": {
+    "@hey-api/openapi-ts": {
+      "cross-spawn": "^7.1.2",
+      "js-yaml": "^4.3.3",
+      "semver": "^7.8.6"
+    }
   }
 }

@@ -3,7 +3,19 @@
 # false positives for an intentionally OpenAI-compatible API:
 #   - property names are snake_case (max_tokens, top_p) by wire contract, not camelCase
 #   - paths carry versioned/segment names (/v1/chat/completions) that are not kebab-case
+# The operation-success rule rejects the correct RFC 6455 HTTP 101 handshake for
+# WebSocket operations. The single-item `CanonicalEvent.allOf` is also required
+# because several stable generators still discard sibling fields beside a JSON
+# Schema `$ref`. Finally, oas-missing-type incorrectly reports valid OpenAPI 3.1
+# boolean schemas and `$ref` applicators in the event cardinality union. Disable
+# those three known false positives so every reported finding is actionable.
+# Members that mean the same in several request formats are described in the same
+# words, so description-duplication would ask for differences that do not exist.
 extends: [[vacuum:oas, recommended]]
 rules:
   camel-case-properties: false
   paths-kebab-case: false
+  operation-success-response: false
+  no-unnecessary-combinator: false
+  oas-missing-type: false
+  description-duplication: false

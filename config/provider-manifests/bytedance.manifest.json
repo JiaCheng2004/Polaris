@@ -1,0 +1,64 @@
+{
+  "format_version": 1,
+  "manifest": {
+    "provider_id": "bytedance",
+    "distribution_tier": "core",
+    "adapter_revision": "unverified-pre1",
+    "surfaces": [
+      {
+        "name": "ark_chat_completions",
+        "upstream_revision": "unverified",
+        "stability": "preview",
+        "operations": [
+          {"key":"interactions.text.unary","models":{"family":"bytedance-chat-models"},"features":[{"feature":"text","mode":"native"}],"certification":{"status":"quarantined"}},
+          {"key":"interactions.text.stream","models":{"family":"bytedance-chat-models"},"features":[{"feature":"text","mode":"native"},{"feature":"streaming","mode":"native"}],"certification":{"status":"quarantined"}}
+        ]
+      },
+      {
+        "name": "ark_images",
+        "upstream_revision": "unverified",
+        "stability": "preview",
+        "operations": [
+          {"key":"images.generate","models":{"family":"bytedance-image-models"},"features":[{"feature":"text_to_image","mode":"native"}],"certification":{"status":"quarantined"}},
+          {"key":"images.edit","models":{"family":"bytedance-image-models"},"features":[{"feature":"image_guidance","mode":"native"}],"certification":{"status":"quarantined"}}
+        ]
+      },
+      {
+        "name": "ark_video_tasks",
+        "upstream_revision": "unverified",
+        "stability": "preview",
+        "operations": [
+          {"key":"videos.create","models":{"family":"bytedance-video-models"},"features":[{"feature":"text_to_video","mode":"native"}],"certification":{"status":"quarantined"}},
+          {"key":"videos.get","models":{"family":"bytedance-video-models"},"features":[{"feature":"job_poll","mode":"native"}],"certification":{"status":"quarantined"}},
+          {"key":"videos.content","models":{"family":"bytedance-video-models"},"features":[{"feature":"content_download","mode":"native"}],"certification":{"status":"quarantined"}},
+          {"key":"videos.cancel","models":{"family":"bytedance-video-models"},"features":[{"feature":"cancellation","mode":"native"}],"certification":{"status":"quarantined"}}
+        ]
+      },
+      {
+        "name": "openspeech_tts",
+        "upstream_revision": "unverified",
+        "stability": "preview",
+        "operations": [
+          {"key":"audio.speech","models":{"family":"bytedance-tts-models"},"features":[{"feature":"text_to_speech","mode":"native"}],"certification":{"status":"quarantined"}}
+        ]
+      },
+      {
+        "name": "openspeech_stt",
+        "upstream_revision": "unverified",
+        "stability": "preview",
+        "operations": [
+          {"key":"audio.transcription","models":{"family":"bytedance-stt-models"},"features":[{"feature":"speech_to_text","mode":"native"}],"certification":{"status":"quarantined"}},
+          {"key":"audio.transcription.stream","models":{"family":"bytedance-streaming-stt-models"},"features":[{"feature":"speech_to_text","mode":"native"},{"feature":"streaming","mode":"native"},{"feature":"interim_results","mode":"native"},{"feature":"utterance_segments","mode":"native"}],"certification":{"status":"quarantined"}}
+        ]
+      },
+      {
+        "name": "openspeech_realtime",
+        "upstream_revision": "unverified",
+        "stability": "preview",
+        "operations": [
+          {"key":"realtime.session","models":{"family":"bytedance-realtime-models"},"features":[{"feature":"full_duplex_audio","mode":"native"}],"certification":{"status":"quarantined"}}
+        ]
+      }
+    ]
+  }
+}

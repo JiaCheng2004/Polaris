@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-labelledby="title">
+<title id="title">Polaris</title>
+<defs><linearGradient id="sky" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0f1a30"/><stop offset="1" stop-color="#24406f"/></linearGradient></defs>
+<rect width="64" height="64" rx="15" fill="url(#sky)"/>
+<g fill="none" stroke-linecap="round" stroke-width="2.4">
+<path d="M37 8.5A24 24 0 0 1 54.6 23.8" stroke="#79b1f2"/>
+<path d="M27 55.5A24 24 0 0 1 9.4 40.2" stroke="#79b1f2"/>
+<path d="M48.6 35.5A17 17 0 0 1 40 47" stroke="#f3d9a4" opacity=".85"/>
+<path d="M15.4 28.5A17 17 0 0 1 24 17" stroke="#f3d9a4" opacity=".85"/>
+</g>
+<path d="M32 11L36.2 27.8L53 32L36.2 36.2L32 53L27.8 36.2L11 32L27.8 27.8Z" fill="#fff"/>
+</svg>

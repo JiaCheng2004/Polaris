@@ -1,130 +1,135 @@
-# Polaris Load Testing
+# Load testing
 
-This document is the pre-release load-validation checklist for the `v1.0.0` close-out. It is intentionally opt-in because it calls live providers and can spend provider credits. It is not a default CI gate.
+Polaris promises no throughput numbers, because they depend on your servers, your
+providers, and your traffic. This page shows what is tested already, how to put load
+on your own installation, and how to measure what the gateway itself costs.
 
-## Baseline
+## What is tested already
 
-Run the repo-local gate first:
+- `make test` runs the gateway with imitations of providers: slow, broken and
+  malformed answers, callers who hang up, repeated calls, and fallbacks.
+- `make integration` runs on real PostgreSQL, Valkey and S3 servers. It lets
+  concurrent requests compete for the end of a budget, for the same idempotency key,
+  and for the work of crashed processes. It also starts a production gateway, cuts its
+  connections to each server, and restores them.
+- `make production-smoke` migrates and starts the production image.
 
-```bash
-make release-check
-```
+These tests do not tell you how fast your servers are, how your load balancer behaves,
+or how much your providers let through.
 
-The release gate validates Docker Compose files quietly. Use `make stack-config STACK=<name>` separately only when you intentionally need rendered Compose output for local debugging.
+## With real providers
 
-Before running live provider validation, you can inspect the configured verification surface without credentials:
-
-```bash
-make verify-models
-```
-
-If you are validating real providers, export credentials and run:
-
-```bash
-POLARIS_LIVE_SMOKE=1 POLARIS_LIVE_SMOKE_STRICT=1 make live-smoke
-```
-
-The Makefile live-smoke targets default `LIVE_SMOKE_TIMEOUT` to `45m` because the strict matrix includes provider-side async video, notes, podcast, and music polling.
-
-To include opt-in provider paths in the same validation run, opt in explicitly:
+The load check starts a gateway with SQLite and a cache in memory, and sends requests
+to the providers whose credentials it finds in the environment:
 
 ```bash
-POLARIS_LIVE_SMOKE=1 POLARIS_LIVE_SMOKE_INCLUDE_OPT_IN=1 make live-smoke
+export OPENAI_API_KEY=...
+POLARIS_LOAD_REPORT=./load.md make load-check
 ```
 
-To enable one opt-in provider family without enabling the whole opt-in set, use the provider-specific env:
+> [!WARNING]
+> This costs money, most of it for the videos. Use keys with a spending limit, and never
+> run it for pull requests of strangers.
+
+| Scenario | What happens | Needs |
+| --- | --- | --- |
+| one after the other | chats, then images | OpenAI |
+| from the cache | the same embedding again, which has to come from the cache | OpenAI |
+| at the same time | chats, streams, embeddings, images and transcripts | OpenAI |
+| realtime sessions | sessions that speak a sentence | OpenAI |
+| videos | videos of 4 seconds, until they are complete and downloaded | Google Vertex, Replicate or ByteDance |
+
+After each scenario, `/ready` and `/metrics` have to answer, and usage records have to
+exist. A scenario without credentials is reported as skipped. The report is a Markdown
+table with the number of requests, the median, and the slowest one.
+
+| Variable | Default | Meaning |
+| --- | ---: | --- |
+| `POLARIS_LOAD_CHAT_REPEATS` | 20 | chats one after the other |
+| `POLARIS_LOAD_SYNC_REPEATS` | 3 | images one after the other, and embeddings from the cache |
+| `POLARIS_LOAD_BURST_PARALLEL` | 5 | requests at the same time |
+| `POLARIS_LOAD_AUDIO_SESSIONS` | 5 | realtime sessions at the same time |
+| `POLARIS_LOAD_VIDEO_JOBS` | 5 | videos at the same time |
+| `POLARIS_LOAD_REPORT` | | file for the report |
+| `POLARIS_LOAD_PROVIDER_REPLICATE=1` | | also use Replicate for videos |
+
+With 0 requests, a scenario is left out.
+
+## On your own servers
+
+The load check cannot replace a test of what you run: the image, configuration, servers
+and load balancer of your production, with at least two gateways. Any HTTP load generator
+can send the requests.
+
+1. Decide which question the test answers, and which result is good enough.
+2. Create a project for the test, with a budget and a key of its own.
+3. To load the gateway and not a provider, let `transport.base_url` of a provider point to
+   an imitation that answers after a realistic time. In production its address has to use
+   `https`.
+4. Send the mix of requests that you expect. Streams and realtime sessions hold a
+   connection for a long time, so count them apart.
+5. Write down the version, the configuration, the servers and the load together with the
+   result.
+
+These settings end the growth first:
+
+| Setting | What callers see at the limit |
+| --- | --- |
+| `reliability.shed.global_max_inflight` | 503 `server_overloaded` |
+| `reliability.shed.per_provider_max_inflight` | the next fallback, or 503 `provider_unavailable` |
+| `cache.rate_limit` | 429 `rate_limit_exceeded` with `Retry-After` |
+| `store.max_connections` | longer answers. All gateways together must stay below the limit of PostgreSQL. |
+| the budget of the project | 429 `budget_exceeded` |
+| the provider's own limit | the next fallback, or 429 `provider_rate_limit` |
+
+## What to watch
+
+The Grafana dashboard in `deployments/grafana` shows the metrics of the gateway:
+
+- `polaris_requests_total` by status, and `polaris_request_duration_seconds`,
+- `polaris_provider_latency_seconds`: the difference to the request's duration is the
+  gateway's share,
+- `polaris_active_streams`,
+- `polaris_shed_total`, `polaris_rate_limit_hits_total` and `polaris_budget_denials_total`:
+  what has been refused, and why,
+- `polaris_provider_errors_total`, `polaris_failovers_total` and `polaris_breaker_state`:
+  what the providers do,
+- `polaris_usage_dropped_total`: usage records that were lost because the database could
+  not keep up. It has to stay 0.
+
+Beside these, watch memory (`process_resident_memory_bytes`), goroutines
+(`go_goroutines`), and file descriptors (`process_open_fds`) of the process, the
+connections and locks of PostgreSQL, and the errors of Valkey and S3.
+
+When all requests have ended, these numbers go back to where they were, and
+`usage.reserved_nanos` of every budget in `GET /v1/budgets` is 0.
+
+## Failures worth trying
+
+| What you do | What should happen |
+| --- | --- |
+| Stop a gateway with `SIGTERM` while it streams | `/ready` answers 503. Running answers have until `server.shutdown_timeout` to end. The load balancer loses no request if `server.drain_delay` is longer than it needs to notice. |
+| Kill a gateway with `SIGKILL` | Its requests break off. What they had reserved is held until `control_plane.admission.hold_duration` is over, and then charged in full if a provider may have worked, or else released. The key of such a request answers 409 `idempotency_in_progress`. After the lease has ended, it answers `idempotency_indeterminate` if a provider may have worked, or else is free again. |
+| Stop Valkey | 503 `rate_limiter_unavailable`, and `/ready` answers 503. Both end by themselves when Valkey is back. |
+| Stop PostgreSQL | 503 `auth_lookup_failed`, and `/ready` answers 503. `/health` still answers 200. |
+| Stop the object store | Uploads and downloads of files fail with 503. Conversations without files go on. |
+| Let a provider answer 429 or 5xx | The gateway repeats what it may repeat, circuits open, fallbacks answer. |
+| Let a provider accept requests and never answer | 504 `provider_timeout` after `transport.timeout`. It costs its whole reservation, because the provider may have worked. |
+
+## Benchmarks
 
 ```bash
-POLARIS_LIVE_SMOKE=1 POLARIS_LIVE_SMOKE_PROVIDER_ELEVENLABS=1 make live-smoke
+make bench
 ```
 
-The same pattern applies to the newer provider families, for example:
+This measures what the gateway adds to a request, without a network in between, and the
+parts that work on large texts or many entries: guardrails, routing, the caches, and the
+JSON reader. To see whether a change made something slower, compare two versions on the
+same quiet machine with [benchstat](https://pkg.go.dev/golang.org/x/perf/cmd/benchstat):
 
 ```bash
-POLARIS_LIVE_SMOKE=1 \
-POLARIS_LIVE_SMOKE_PROVIDER_OPENROUTER=1 \
-POLARIS_LIVE_SMOKE_PROVIDER_TOGETHER=1 \
-POLARIS_LIVE_SMOKE_PROVIDER_BEDROCK=1 \
-make live-smoke
+go test -run '^$' -bench . -benchmem -count 10 ./internal/gateway > old.txt
+# change the code
+go test -run '^$' -bench . -benchmem -count 10 ./internal/gateway > new.txt
+benchstat old.txt new.txt
 ```
-
-## Automated Load Check
-
-Run the local backend load check:
-
-```bash
-make load-check
-```
-
-This starts an in-process Polaris gateway with SQLite and in-memory cache, forces response caching on, disables rate limiting to avoid false negatives, and runs:
-
-- repeated cached and uncached synchronous traffic for chat, embeddings, image, TTS, STT, and MiniMax music
-- a mixed chat, embeddings, image, TTS, and STT burst
-- concurrent async video lifecycle polling across release and opted-in video providers
-- concurrent OpenAI audio sessions, including one `server_vad` session
-- MiniMax lyrics, sync music cache behavior, async music jobs, and content downloads
-- `/ready`, `/metrics`, and `/v1/usage` checks after load
-
-Optional knobs:
-
-- `LOAD_CHECK_TIMEOUT=90m` changes the Go test timeout for the Makefile target.
-- `POLARIS_LOAD_CHAT_REPEATS=20` controls repeated chat cache checks.
-- `POLARIS_LOAD_SYNC_REPEATS=3` controls repeated sync cache checks.
-- `POLARIS_LOAD_BURST_PARALLEL=5` controls mixed-modality burst concurrency.
-- `POLARIS_LOAD_VIDEO_JOBS=5` controls async video job count.
-- `POLARIS_LOAD_AUDIO_SESSIONS=5` controls audio session count.
-- `POLARIS_LOAD_MUSIC_JOBS=3` controls async music job count.
-- `POLARIS_LOAD_REPORT=/tmp/polaris-load.md` writes a Markdown report.
-- `POLARIS_LOAD_ACCEPT_PROVIDER_TIMEOUTS=0` turns provider-side async polling timeouts into failures instead of accepted known-provider timeouts.
-- `POLARIS_LOAD_INCLUDE_OPT_IN=1` includes opt-in provider families.
-- `POLARIS_LOAD_PROVIDER_ELEVENLABS=1` includes only the ElevenLabs opt-in music plan path.
-
-Provider authentication, entitlement, quota, and billing failures are treated as real load-check failures for release-blocking providers. If an account cannot open the required concurrent sessions or submit the required async jobs, record that as a provider/account blocker instead of weakening the harness.
-
-## Pre-Release Scenarios
-
-The automated load check covers the scenarios below. If you run them manually against a booted Polaris instance, use the same expected outcomes.
-
-### 1. Cached and uncached sync traffic
-
-- Repeat the same non-streaming chat request 20 times and confirm `X-Polaris-Cache` transitions from `miss` to `hit`.
-- Repeat the same embeddings, image, TTS, and STT requests and confirm they do not regress under repetition.
-- Repeat one streaming chat request and confirm it remains `bypass`.
-
-### 2. Mixed-modality burst
-
-- Send chat, embeddings, image, TTS, and STT requests concurrently with `xargs -P` or a similar shell-level runner.
-- Confirm the server stays healthy and `/v1/usage` continues to aggregate requests correctly.
-- Confirm `/metrics` remains scrapeable during the burst.
-
-### 3. Video async lifecycle
-
-- Submit at least 5 concurrent video jobs across the shipped providers you intend to release.
-- Poll status concurrently until every job reaches a terminal state or a known provider-side timeout.
-- If any provider returns completed output during the window, verify `/v1/video/generations/:id/content` downloads bytes successfully.
-
-### 4. Audio session concurrency
-
-- Open at least 5 concurrent audio sessions.
-- For each session, send `input_text` plus `response.create` and confirm you receive `response.completed`.
-- For OpenAI-backed audio models, also verify one `server_vad` session.
-- Confirm `/v1/usage?group_by=model&modality=audio` reflects the completed sessions.
-
-### 5. Music jobs and cache behavior
-
-- Repeat the same synchronous lyrics and short music generation requests and confirm `X-Polaris-Cache` transitions from `miss` to `hit`.
-- Repeat composition-plan requests only when the ElevenLabs opt-in provider slice is enabled; MiniMax does not expose composition plans.
-- Submit at least 3 concurrent async music jobs and poll until each job reaches `completed`, `failed`, or a known provider-side timeout.
-- Verify `/v1/music/jobs/:id/content` downloads bytes successfully for completed jobs.
-- If MiniMax is in the release set, verify one long-running MiniMax request uses `mode=async` and completes without relying on the sync HTTP response path.
-- If an opt-in provider slice is enabled, run the same scenario family for it and record it separately from the release-blocking matrix.
-
-### 6. Store and cache behavior
-
-- Run the same scenarios with SQLite + memory cache for the default open-source gate.
-- Confirm `/ready` stays green during the run.
-- Confirm request logs continue to flush without dropping usage rows.
-
-## Recording
-
-Record the outcome of `make load-check` in `spec/phase_5_music/5B_phase_5_hardening_and_acceptance.md` before cutting the `v1.0.0` tag, with MiniMax in the release-blocking matrix and ElevenLabs, when exercised, in the preview matrix.

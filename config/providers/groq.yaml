@@ -1,14 +1,12 @@
-version: 2
+version: 3
 
 providers:
   groq:
+    deployment_id: groq-default
     credentials:
       api_key: ${GROQ_API_KEY}
     transport:
       base_url: https://api.groq.com/openai/v1
-      timeout: 60s
+      timeout: 120s
     models:
-      use: [llama-3.3-70b-versatile]
-      overrides:
-        llama-3.3-70b-versatile:
-          context_window: 131072
+      use: [openai/gpt-oss-120b, openai/gpt-oss-20b]

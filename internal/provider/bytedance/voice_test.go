@@ -183,9 +183,6 @@ func TestVoiceAdapterSpeechToText(t *testing.T) {
 	if response.Text != "Hello ByteDance" || response.Language != "zh" || response.Duration != 2.5 {
 		t.Fatalf("unexpected transcript response %#v", response)
 	}
-	if response.ContentType != "application/json" {
-		t.Fatalf("unexpected content type %q", response.ContentType)
-	}
 	if len(response.Segments) != 2 || response.Segments[0].Text != "Hello" || response.Segments[1].Text != "ByteDance" {
 		t.Fatalf("unexpected transcript segments %#v", response.Segments)
 	}
@@ -223,5 +220,61 @@ func TestVoiceAdapterSpeechToTextMapsProviderErrors(t *testing.T) {
 	}
 	if apiErr.Status != http.StatusBadRequest || apiErr.Code != "unsupported_audio_format" {
 		t.Fatalf("unexpected api error %#v", apiErr)
+	}
+}
+
+func TestVoiceAdapterRejectsOversizedProviderResponses(t *testing.T) {
+	t.Run("tts decoded audio", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("data: {\"code\":0,\"data\":\"AQID\"}\n\n"))
+		}))
+		defer server.Close()
+		adapter := NewVoiceAdapter(NewClient(config.ProviderConfig{SpeechAPIKey: "key", Timeout: time.Second}), "tts", server.URL)
+		adapter.maxAudioBytes = 2
+		_, err := adapter.TextToSpeech(context.Background(), &modality.TTSRequest{Input: "hello", Voice: "voice"})
+		assertProviderResponseTooLarge(t, err)
+	})
+
+	t.Run("transcript envelope", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("X-Api-Status-Code", bytedanceSTTSuccessCode)
+			_, _ = w.Write([]byte(`{"result":{"text":"large"}}`))
+		}))
+		defer server.Close()
+		adapter := NewVoiceAdapter(NewClient(config.ProviderConfig{SpeechAPIKey: "key", Timeout: time.Second}), "stt", server.URL)
+		adapter.maxTranscriptBytes = 4
+		_, err := adapter.SpeechToText(context.Background(), &modality.STTRequest{File: []byte("wav")})
+		assertProviderResponseTooLarge(t, err)
+	})
+}
+
+func TestVoiceAdapterRejectsAuthenticatedRedirect(t *testing.T) {
+	reached := false
+	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached = true }))
+	defer target.Close()
+	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", target.URL)
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer source.Close()
+
+	adapter := NewVoiceAdapter(NewClient(config.ProviderConfig{SpeechAPIKey: "provider-secret", Timeout: time.Second}), "tts", source.URL)
+	_, err := adapter.TextToSpeech(context.Background(), &modality.TTSRequest{Input: "hello", Voice: "voice"})
+	var apiErr *apierror.APIError
+	if !errors.As(err, &apiErr) || apiErr.Code != "provider_invalid_response" {
+		t.Fatalf("TextToSpeech() error = %T %#v", err, err)
+	}
+	if reached {
+		t.Fatal("authenticated redirect target was reached")
+	}
+}
+
+func assertProviderResponseTooLarge(t *testing.T, err error) {
+	t.Helper()
+	var apiErr *apierror.APIError
+	if !errors.As(err, &apiErr) || apiErr.Code != "provider_response_too_large" {
+		t.Fatalf("error = %T %#v, want provider_response_too_large", err, err)
 	}
 }

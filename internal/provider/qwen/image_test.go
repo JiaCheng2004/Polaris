@@ -74,6 +74,13 @@ func TestImageAdapterGenerate(t *testing.T) {
 	}
 }
 
+func TestImageAdapterRejectsPrivateDownloadTarget(t *testing.T) {
+	adapter := NewImageAdapter(nil, "qwen/qwen-image-2.0")
+	if _, err := adapter.fetchImageAsBase64(context.Background(), "http://127.0.0.1/result.png"); err == nil {
+		t.Fatal("expected private image download target to be rejected")
+	}
+}
+
 func TestImageAdapterEditB64JSON(t *testing.T) {
 	var server *httptest.Server
 	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -116,16 +123,14 @@ func TestImageAdapterEditB64JSON(t *testing.T) {
 		Timeout: time.Second,
 	})
 	adapter := NewImageAdapter(client, "qwen/qwen-image-2.0")
+	adapter.assetClient = server.Client()
 
 	response, err := adapter.Edit(context.Background(), &modality.ImageEditRequest{
 		Model:          "qwen/qwen-image-2.0",
 		Prompt:         "Replace the background",
 		Image:          []byte("image-bytes"),
-		ImageFilename:  "input.png",
 		ImageType:      "image/png",
 		Mask:           []byte("mask-bytes"),
-		MaskFilename:   "mask.png",
-		MaskType:       "image/png",
 		ResponseFormat: "b64_json",
 	})
 	if err != nil {

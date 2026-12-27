@@ -1,50 +1,268 @@
 name: Release
 
+# A signed tag vMAJOR.MINOR.PATCH[-PRERELEASE] starts a release, see docs/RELEASE_RUNBOOK.md.
+# Every step can be repeated: run the failed jobs again, or start the workflow on the same tag.
 on:
   push:
-    tags:
-      - "v*"
+    tags: ["v[0-9]*"]
+  workflow_dispatch:
 
 permissions:
-  contents: write # create the GitHub Release and upload assets
-  id-token: write # cosign keyless signing + SLSA provenance
-  attestations: write # SLSA build-provenance attestations
+  contents: read
+
+concurrency:
+  group: release # one at a time, because all releases share the channels of npm and GitHub
+  cancel-in-progress: false
 
 jobs:
-  release:
+  identity:
+    name: Validate release identity
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.identity.outputs.version }}
+      latest: ${{ steps.identity.outputs.latest }}
+      channel: ${{ steps.identity.outputs.channel }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0 # GoReleaser needs full history for the changelog
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version: "1.26.4"
-
-      - name: Install cosign
-        uses: sigstore/cosign-installer@v3
-
-      - name: Install syft (SBOM generation)
-        uses: anchore/sbom-action/download-syft@v0
-
-      - name: Release gate
-        run: make release-check
-
-      - name: Run GoReleaser
-        uses: goreleaser/goreleaser-action@v6
-        with:
-          version: "~> v2"
-          args: release --clean
+          fetch-depth: 0
+          persist-credentials: false
+      - id: identity
+        run: ./scripts/release/identity.sh
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
 
-      # GitHub-native SLSA build provenance (Build L2; L3 in an isolated
-      # reusable workflow), complementing GoReleaser's cosign signatures + SBOMs.
-      - name: Attest build provenance (SLSA)
-        uses: actions/attest-build-provenance@v2
+  verify:
+    name: Complete release gate
+    needs: identity
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          subject-path: |
-            dist/*.tar.gz
-            dist/*.zip
-            dist/checksums.txt
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .tool-versions
+          package-manager-cache: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: .tool-versions
+      - run: make verify
+
+  sdk:
+    name: Build the SDK package
+    needs: identity
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .tool-versions
+          package-manager-cache: false
+      - run: ./scripts/ci/sdk.sh npm-package
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: npm-package
+          path: npm-package/*.tgz
+          if-no-files-found: error
+          overwrite: true
+
+  draft:
+    name: Stage the signed draft
+    needs: [identity, verify, sdk]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: release
+    permissions:
+      contents: write # creates the draft
+      id-token: write # signs it
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.identity.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-package
+          path: .release/npm
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.6
+      - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          syft-version: v1.58.0
+      - name: Build, sign and upload
+        run: |
+          ./scripts/release/notes.sh "$VERSION" >"$RUNNER_TEMP/notes.md"
+          GITHUB_TOKEN="$GH_TOKEN" ./scripts/tool.sh goreleaser release --clean --release-notes="$RUNNER_TEMP/notes.md"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: dist/checksums.txt
+      - name: Verify the draft as a user does
+        run: ./scripts/release/verify-draft.sh
+
+  image:
+    name: Publish the image
+    needs: [identity, draft]
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    environment: release
+    permissions:
+      contents: read
+      packages: write
+      id-token: write # signs the image
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.identity.outputs.version }}
+    outputs:
+      reference: ${{ steps.candidate.outputs.reference }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          version: v0.39.1
+          cache-binary: false
+          driver-opts: |
+            image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - id: image
+        run: ./scripts/release/image.sh describe
+      # The next steps make the image, unless an earlier run has. It has no tag before the last
+      # step, so nobody gets an image that did not pass the scans.
+      - name: Build and push
+        id: build
+        if: steps.image.outputs.digest == ''
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          SOURCE_DATE_EPOCH: ${{ steps.image.outputs.epoch }}
+        with:
+          context: .
+          file: deployments/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          outputs: type=image,name=${{ steps.image.outputs.name }},push-by-digest=true,name-canonical=true,push=true,rewrite-timestamp=true
+          provenance: mode=max
+          sbom: true
+          build-args: |
+            SOURCE_DATE_EPOCH=${{ steps.image.outputs.epoch }}
+            VERSION=${{ env.VERSION }}
+            COMMIT=${{ github.sha }}
+            BUILD_DATE=${{ steps.image.outputs.created }}
+          annotations: |
+            index:org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            index:org.opencontainers.image.description=Self-hosted, project-scoped multimodal AI gateway
+            index:org.opencontainers.image.licenses=Apache-2.0
+      - id: candidate
+        run: echo "reference=$NAME@$DIGEST" >>"$GITHUB_OUTPUT"
+        env:
+          NAME: ${{ steps.image.outputs.name }}
+          DIGEST: ${{ steps.image.outputs.digest || steps.build.outputs.digest }}
+      - name: Scan linux/amd64
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_PLATFORM: linux/amd64
+        with:
+          image-ref: ${{ steps.candidate.outputs.reference }}
+          scanners: vuln,secret
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+          cache: "false"
+      - name: Scan linux/arm64
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_PLATFORM: linux/arm64
+        with:
+          image-ref: ${{ steps.candidate.outputs.reference }}
+          scanners: vuln,secret
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+          cache: "false"
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.6
+      - name: Sign
+        if: steps.image.outputs.digest == ''
+        run: cosign sign --yes "$REFERENCE"
+        env:
+          REFERENCE: ${{ steps.candidate.outputs.reference }}
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: steps.image.outputs.digest == ''
+        with:
+          subject-name: ${{ steps.image.outputs.name }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+      - name: Verify the image as a user does, and tag it
+        run: ./scripts/release/image.sh publish "$REFERENCE"
+        env:
+          REFERENCE: ${{ steps.candidate.outputs.reference }}
+
+  # This cannot be undone or repeated with other contents, so everything that can fail is behind us.
+  npm:
+    name: Publish the SDK
+    needs: [identity, image]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: release
+    permissions:
+      contents: read
+      id-token: write # npm trusts this workflow instead of a token
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .tool-versions
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-package
+          path: npm-package
+      - run: ./scripts/release/npm.sh npm-package/*.tgz
+        env:
+          VERSION: ${{ needs.identity.outputs.version }}
+          CHANNEL: ${{ needs.identity.outputs.channel }}
+
+  publish:
+    name: Publish the release
+    needs: [identity, image, npm]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ./scripts/release/publish.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.identity.outputs.version }}
+          LATEST: ${{ needs.identity.outputs.latest }}
+          IMAGE: ${{ needs.image.outputs.reference }}

@@ -83,8 +83,8 @@ func TestCreateAndDialStreamingTranscriptionSession(t *testing.T) {
 	session, err := client.CreateStreamingTranscriptionSession(context.Background(), &StreamingTranscriptionSessionRequest{
 		Model:            "default-streaming-asr",
 		SampleRateHz:     16000,
-		InterimResults:   boolPtr(true),
-		ReturnUtterances: boolPtr(true),
+		InterimResults:   new(true),
+		ReturnUtterances: new(true),
 	})
 	if err != nil {
 		t.Fatalf("CreateStreamingTranscriptionSession() error = %v", err)

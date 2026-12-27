@@ -1,7 +1,7 @@
 # Env-driven live smoke config. It imports the same provider snippets as the
 # reference config, then narrows expensive providers to cheaper smoke models.
 
-version: 2
+version: 3
 
 imports:
   - ./providers/openai.yaml
@@ -10,8 +10,6 @@ imports:
   - ./providers/google-vertex.yaml
   - ./providers/deepseek.yaml
   - ./providers/bytedance.yaml
-  - ./providers/minimax.yaml
-  - ./providers/elevenlabs.yaml
   - ./providers/xai.yaml
   - ./providers/openrouter.yaml
   - ./providers/together.yaml
@@ -30,32 +28,29 @@ runtime:
     host: 127.0.0.1
     port: 18080
     read_timeout: 30s
+    read_header_timeout: 10s
     write_timeout: 120s
     shutdown_timeout: 15s
     max_body_bytes: 67108864
-    cors:
-      enabled: true
-      allowed_origins:
-        - http://localhost
-        - http://localhost:*
-        - http://127.0.0.1
-        - http://127.0.0.1:*
-      allowed_headers: [Authorization, Content-Type, X-Request-ID, X-Polaris-Admin-Key]
-      allowed_methods: [GET, POST, DELETE, OPTIONS]
-      exposed_headers: [X-Request-ID, X-RateLimit-Remaining, Retry-After, X-Polaris-Fallback, X-Polaris-Resolved-Model, X-Polaris-Resolved-Provider]
-      allow_credentials: false
-      max_age: 1h
+    max_header_bytes: 1048576
 
   auth:
     mode: none
-    static_keys: []
-    admin_key_hash: ""
+
+  security:
+    # Deliberately non-production: live-smoke validates provider integration,
+    # not secret provisioning. Never reuse this key in a deployed profile.
+    token_signing:
+      active_key_id: live-smoke
+      keys:
+        live-smoke: polaris-live-smoke-token-key-0000000
 
   store:
     driver: sqlite
     dsn: ./polaris-live-smoke.db
     max_connections: 1
     log_retention_days: 7
+    audit_retention_days: 30
     log_buffer_size: 1000
     log_flush_interval: 1s
 
@@ -64,7 +59,6 @@ runtime:
     rate_limit:
       enabled: false
       default: 60/min
-      window: sliding
     response_cache:
       enabled: false
       ttl: 24h
@@ -74,7 +68,7 @@ runtime:
   files:
     enabled: true
     ingestion:
-      max_upload_bytes: 524288000
+      max_upload_bytes: 52428800
       allowed_mime:
         - application/pdf
         - application/json
@@ -100,23 +94,16 @@ runtime:
         - metadata.google.internal
     materialization:
       inline_fallback_max: 5242880
-    understanding:
-      enabled: true
-      mode: explicit
-      profile: quality
-      max_bytes: 5242880
-      max_text_chars: 16000
-      cache_artifacts: true
-      chunking:
-        enabled: true
-        max_chars: 900
-        overlap_chars: 120
-      processors: []
-
+    lifecycle:
+      active_key_id: live-smoke
+      keys:
+        live-smoke: polaris-live-smoke-file-lifecycle-key-000000000
+      upload_grace_period: 1h
   observability:
     metrics:
       enabled: true
       path: /metrics
+      listen_address: 127.0.0.1:19090
     logging:
       level: info
       format: json
@@ -126,38 +113,34 @@ providers:
     transport:
       retry:
         max_attempts: 2
-        backoff: exponential
         initial_delay: 1s
     models:
-      use: [gpt-5.4-mini, gpt-5.5, gpt-4o-mini, text-embedding-3-small, gpt-image-1, gpt-image-2, tts-1, whisper-1, gpt-4o-audio, sora-2]
+      use: [gpt-6-luna, text-embedding-3-small, gpt-image-2.6-flare, gpt-transcribe, gpt-realtime-2.1]
 
   anthropic:
     transport:
       retry:
         max_attempts: 2
-        backoff: exponential
         initial_delay: 1s
     models:
-      use: [claude-haiku-4-5-20251001, claude-sonnet-4-6]
+      use: [claude-haiku-5-5]
 
   google:
     transport:
       retry:
         max_attempts: 2
-        backoff: exponential
         initial_delay: 1s
     models:
-      use: [gemini-2.5-flash-lite, gemini-embedding-001, nano-banana-2]
+      use: [gemini-4-neon, gemini-nano-banana-3, gemini-embedding-2]
 
   google-vertex:
     models:
-      use: [veo-3.1-generate-001]
+      use: [veo-3.1-fast-generate-001]
 
   deepseek:
     transport:
       retry:
         max_attempts: 2
-        backoff: exponential
         initial_delay: 1s
     models:
       use: [deepseek-chat, deepseek-v4-flash, deepseek-v4-pro]
@@ -166,7 +149,6 @@ providers:
     transport:
       retry:
         max_attempts: 2
-        backoff: exponential
         initial_delay: 2s
     models:
       use:
@@ -175,11 +157,7 @@ providers:
         - doubao-pro-256k
         - doubao-tts-2.0
         - doubao-asr-2.0
-        - doubao-notes-2.0
-        - doubao-podcast-2.0
-        - doubao-translation-2.0
         - doubao-streaming-asr-2.0
-        - doubao-interpreting-2.0
         - doubao-audio
         - doubao-seedance-2.0
         - doubao-seedance-2.0-fast
@@ -188,17 +166,37 @@ providers:
         - doubao-seedream-5.0-lite
         - seedream-4.5
 
+  xai:
+    models:
+      use: [grok-4.3]
+
+  openrouter:
+    models:
+      use: [openai/gpt-6-luna]
+
+  together:
+    models:
+      use: [zai-org/GLM-5.3-Flash]
+
+  groq:
+    models:
+      use: [openai/gpt-oss-20b]
+
+  fireworks:
+    models:
+      use: [accounts/fireworks/models/glm-5p3-flash]
+
+  mistral:
+    models:
+      use: [mistral-small-2603]
+
   bedrock:
     models:
-      use: ["amazon.nova-2-lite-v1:0", "amazon.titan-embed-text-v2:0"]
-
-  nvidia:
-    models:
-      use: [nvidia/NVIDIA-Nemotron-Nano-9B-v2, nvidia/llama-nemotron-embed-1b-v2]
+      use: ["global.amazon.nova-2-lite-v1:0"]
 
   replicate:
     models:
-      use: [minimax/video-01]
+      use: [google/veo-3.1-fast]
 
   qwen:
     models:

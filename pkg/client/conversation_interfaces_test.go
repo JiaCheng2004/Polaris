@@ -3,8 +3,12 @@ package client
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -31,7 +35,7 @@ func TestCreateResponse(t *testing.T) {
 			"object":"response",
 			"created_at":1744329600,
 			"status":"completed",
-			"model":"openai/gpt-4o",
+			"model":"openai/gpt-6.2-sol",
 			"output":[{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"output_text","text":"Hello"}]}],
 			"output_text":"Hello",
 			"usage":{"input_tokens":10,"output_tokens":4,"total_tokens":14,"source":"provider_reported"}
@@ -47,7 +51,7 @@ func TestCreateResponse(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateResponse() error = %v", err)
 	}
-	if response.Model != "openai/gpt-4o" || response.OutputText != "Hello" || response.Usage.TotalTokens != 14 {
+	if response.Model != "openai/gpt-6.2-sol" || response.OutputText != "Hello" || response.Usage.TotalTokens != 14 {
 		t.Fatalf("unexpected response %#v", response)
 	}
 	if response.Usage.Source != "provider_reported" {
@@ -84,7 +88,8 @@ func TestCreateMessage(t *testing.T) {
 
 	client := newTestClient(t, server.URL)
 	response, err := client.CreateMessage(context.Background(), &MessagesRequest{
-		Model: "default-chat",
+		Model:     "default-chat",
+		MaxTokens: 128,
 		Messages: []MessagesInputMessage{{
 			Role:    "user",
 			Content: json.RawMessage(`"Hello"`),
@@ -117,7 +122,7 @@ func TestCountTokens(t *testing.T) {
 
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{
-			"model":"openai/gpt-4o",
+			"model":"openai/gpt-6.2-sol",
 			"input_tokens":11,
 			"output_tokens_estimate":2048,
 			"source":"estimated",
@@ -143,9 +148,9 @@ func TestCountTokens(t *testing.T) {
 func TestStreamResponse(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = w.Write([]byte("data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"created_at\":1744329600,\"status\":\"in_progress\",\"model\":\"openai/gpt-4o\",\"output\":[],\"usage\":{\"input_tokens\":0,\"output_tokens\":0,\"total_tokens\":0,\"source\":\"unavailable\"}}}\n\n"))
+		_, _ = w.Write([]byte("data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"created_at\":1744329600,\"status\":\"in_progress\",\"model\":\"openai/gpt-6.2-sol\",\"output\":[],\"usage\":{\"input_tokens\":0,\"output_tokens\":0,\"total_tokens\":0,\"source\":\"unavailable\"}}}\n\n"))
 		_, _ = w.Write([]byte("data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hello\"}\n\n"))
-		_, _ = w.Write([]byte("data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"created_at\":1744329600,\"status\":\"completed\",\"model\":\"openai/gpt-4o\",\"output\":[],\"output_text\":\"Hello\",\"usage\":{\"input_tokens\":9,\"output_tokens\":4,\"total_tokens\":13,\"source\":\"provider_reported\"}}}\n\n"))
+		_, _ = w.Write([]byte("data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"created_at\":1744329600,\"status\":\"completed\",\"model\":\"openai/gpt-6.2-sol\",\"output\":[],\"output_text\":\"Hello\",\"usage\":{\"input_tokens\":9,\"output_tokens\":4,\"total_tokens\":13,\"source\":\"provider_reported\"}}}\n\n"))
 		_, _ = w.Write([]byte("data: [DONE]\n\n"))
 	}))
 	defer server.Close()
@@ -190,7 +195,8 @@ func TestStreamMessage(t *testing.T) {
 
 	client := newTestClient(t, server.URL)
 	stream, err := client.StreamMessage(context.Background(), &MessagesRequest{
-		Model: "default-chat",
+		Model:     "default-chat",
+		MaxTokens: 128,
 		Messages: []MessagesInputMessage{{
 			Role:    "user",
 			Content: json.RawMessage(`"Hello"`),
@@ -211,10 +217,131 @@ func TestStreamMessage(t *testing.T) {
 	if err := stream.Err(); err != nil {
 		t.Fatalf("stream.Err() = %v", err)
 	}
-	if len(events) != 3 || events[1].Type != "content_block_delta" || len(events[1].Delta) == 0 {
+	if len(events) != 3 || events[1].Type != "content_block_delta" || events[1].Delta == nil || events[1].Delta.Text != "Hello" {
 		t.Fatalf("unexpected events %#v", events)
 	}
 	if events[0].Message == nil || events[0].Message.Usage.Source != "unavailable" {
 		t.Fatalf("unexpected message usage source %#v", events)
+	}
+}
+
+func TestMessagesRequirePositiveMaxTokensBeforeNetwork(t *testing.T) {
+	t.Parallel()
+
+	client := newTestClient(t, "http://127.0.0.1:1")
+	request := &MessagesRequest{
+		Model: "default-chat",
+		Messages: []MessagesInputMessage{{
+			Role:    "user",
+			Content: json.RawMessage(`"Hello"`),
+		}},
+	}
+	if _, err := client.CreateMessage(context.Background(), request); err == nil || err.Error() != "max_tokens must be greater than zero" {
+		t.Fatalf("CreateMessage() error = %v", err)
+	}
+	if _, err := client.StreamMessage(context.Background(), request); err == nil || err.Error() != "max_tokens must be greater than zero" {
+		t.Fatalf("StreamMessage() error = %v", err)
+	}
+}
+
+func TestResponsesStreamRequiresProtocolTerminalEvent(t *testing.T) {
+	t.Parallel()
+	for name, suffix := range map[string]string{"eof": "", "done": "data: [DONE]\n\n"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			wire := "data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\n" + suffix
+			stream := &ResponsesStream{eventStream: testEventStream(strings.NewReader(wire))}
+			if !stream.Next() || stream.Next() || !errors.Is(stream.Err(), io.ErrUnexpectedEOF) {
+				t.Fatalf("responses termination: event=%#v err=%v", stream.Event(), stream.Err())
+			}
+		})
+	}
+
+	stream := &ResponsesStream{eventStream: testEventStream(strings.NewReader("data: {\"type\":\"response.completed\"}\n\n"))}
+	if !stream.Next() {
+		t.Fatalf("terminal Next() = false: %v", stream.Err())
+	}
+	if stream.Next() || stream.Err() != nil {
+		t.Fatalf("terminal EOF error = %v", stream.Err())
+	}
+
+	cancelled := &ResponsesStream{eventStream: testEventStream(strings.NewReader("data: {\"type\":\"response.cancelled\"}\n\n"))}
+	if !cancelled.Next() || cancelled.Next() || !errors.Is(cancelled.Err(), io.ErrUnexpectedEOF) {
+		t.Fatalf("non-contract response.cancelled terminal: event=%#v err=%v", cancelled.Event(), cancelled.Err())
+	}
+}
+
+func TestMessagesStreamRequiresMessageStop(t *testing.T) {
+	t.Parallel()
+	for name, suffix := range map[string]string{"eof": "", "done": "data: [DONE]\n\n"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			wire := "data: {\"type\":\"content_block_delta\",\"index\":0}\n\n" + suffix
+			stream := &MessagesStream{eventStream: testEventStream(strings.NewReader(wire))}
+			if !stream.Next() || stream.Next() || !errors.Is(stream.Err(), io.ErrUnexpectedEOF) {
+				t.Fatalf("messages termination: event=%#v err=%v", stream.Event(), stream.Err())
+			}
+		})
+	}
+
+	stream := &MessagesStream{eventStream: testEventStream(strings.NewReader("data: {\"type\":\"message_stop\"}\n\n"))}
+	if !stream.Next() {
+		t.Fatalf("terminal Next() = false: %v", stream.Err())
+	}
+	if stream.Next() || stream.Err() != nil {
+		t.Fatalf("terminal EOF error = %v", stream.Err())
+	}
+}
+
+// The blocks and items of an answer go back to the provider as they came, or it
+// refuses its own signatures.
+func TestAnswersCanBeSentBack(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		into any
+		wire string
+	}{
+		"blocks": {new([]MessagesContentBlock), `[
+			{"type":"thinking","thinking":"Hm.","signature":"c2ln"},
+			{"type":"thinking","thinking":"","signature":"bm90IHNob3du"},
+			{"type":"redacted_thinking","data":"b3BhcXVl"},
+			{"type":"text","text":"Hello.","citations":[{"type":"page_location","start_page_number":1}]},
+			{"type":"tool_use","id":"call_1","name":"look","input":{"at":"clock"},"caller":{"type":"direct"}}]`},
+		"items": {new([]ResponsesOutputItem), `[
+			{"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"b3BhcXVl"},
+			{"type":"message","id":"msg_1","status":"completed","role":"assistant","content":[{"type":"output_text","text":"Hello."}]},
+			{"type":"function_call","id":"fc_1","status":"completed","call_id":"call_1","name":"look","arguments":"{}"}]`},
+	} {
+		if err := json.Unmarshal([]byte(test.wire), test.into); err != nil {
+			t.Fatal(err)
+		}
+		sent, err := json.Marshal(test.into)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got, want any
+		if err := errors.Join(json.Unmarshal(sent, &got), json.Unmarshal([]byte(test.wire), &want)); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: sent %s", name, sent)
+		}
+	}
+}
+
+// Only requests in the notation of the format itself are passed on unchanged.
+func TestResponsesToolsUseTheirOwnNotation(t *testing.T) {
+	t.Parallel()
+	strict := true
+	sent, err := json.Marshal(&ResponsesRequest{
+		Model: "openai/example-model", Input: json.RawMessage(`"Hello"`),
+		Tools: []ResponsesTool{{Type: "function", Name: "look", Parameters: json.RawMessage(`{"type":"object"}`), Strict: &strict}},
+		Text:  &ResponsesText{Format: &ResponsesTextFormat{Type: "json_schema", Name: "answer", Schema: json.RawMessage(`{"type":"object"}`)}},
+	})
+	want := `{"model":"openai/example-model","input":"Hello",` +
+		`"tools":[{"type":"function","name":"look","parameters":{"type":"object"},"strict":true}],` +
+		`"text":{"format":{"type":"json_schema","name":"answer","schema":{"type":"object"}}}}`
+	if err != nil || string(sent) != want {
+		t.Errorf("sent %s, %v", sent, err)
 	}
 }

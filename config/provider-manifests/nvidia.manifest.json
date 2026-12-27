@@ -1,0 +1,27 @@
+{
+  "format_version": 1,
+  "manifest": {
+    "provider_id": "nvidia",
+    "distribution_tier": "experimental",
+    "adapter_revision": "unverified-pre1",
+    "surfaces": [
+      {
+        "name": "chat_completions",
+        "upstream_revision": "unverified",
+        "stability": "preview",
+        "operations": [
+          {"key":"interactions.text.unary","models":{"family":"nvidia-chat-models"},"features":[{"feature":"text","mode":"native"}],"certification":{"status":"quarantined"}},
+          {"key":"interactions.text.stream","models":{"family":"nvidia-chat-models"},"features":[{"feature":"text","mode":"native"},{"feature":"streaming","mode":"native"}],"certification":{"status":"quarantined"}}
+        ]
+      },
+      {
+        "name": "embeddings",
+        "upstream_revision": "unverified",
+        "stability": "preview",
+        "operations": [
+          {"key":"embeddings.create","models":{"family":"nvidia-embedding-models"},"features":[{"feature":"embedding","mode":"native"}],"certification":{"status":"quarantined"}}
+        ]
+      }
+    ]
+  }
+}

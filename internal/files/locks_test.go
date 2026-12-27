@@ -1,71 +1,66 @@
 package files
 
 import (
+	"context"
+	"errors"
+	"strconv"
 	"sync"
 	"testing"
+	"testing/synctest"
 )
 
-func TestLockTableSerializesPerKey(t *testing.T) {
-	lt := newLockTable()
-	var counter int
-	var peak int
-	var mu sync.Mutex
-	var wg sync.WaitGroup
-
-	for i := 0; i < 50; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			release := lt.acquire("same-key")
-			defer release()
-			// Inside the per-key lock, only one goroutine may be present.
-			mu.Lock()
-			counter++
-			if counter > peak {
-				peak = counter
+func TestLockTableLocksEachKeyOnItsOwn(t *testing.T) {
+	table := newLockTable()
+	counters := make([]int, 4) // The race detector reports a missing lock.
+	var workers sync.WaitGroup
+	for worker := range 200 {
+		workers.Go(func() {
+			key := worker % len(counters)
+			release, err := table.acquire(t.Context(), strconv.Itoa(key))
+			if err != nil {
+				t.Error(err)
+				return
 			}
-			mu.Unlock()
-			mu.Lock()
-			counter--
-			mu.Unlock()
-		}()
-	}
-	wg.Wait()
-	if peak != 1 {
-		t.Fatalf("concurrent holders of one key = %d, want 1", peak)
-	}
-}
-
-func TestLockTableEvictsWhenIdle(t *testing.T) {
-	lt := newLockTable()
-	// Acquire and release many distinct keys sequentially; the table must not
-	// grow (B5b): each entry is removed when its last holder releases.
-	for i := 0; i < 1000; i++ {
-		release := lt.acquire(string(rune('a'+i%26)) + "-" + string(rune('0'+i%10)))
-		release()
-	}
-	if got := lt.size(); got != 0 {
-		t.Fatalf("lock table size after all releases = %d, want 0 (unbounded growth)", got)
-	}
-}
-
-func TestLockTableConcurrentDistinctKeys(t *testing.T) {
-	lt := newLockTable()
-	var wg sync.WaitGroup
-	start := make(chan struct{})
-	for i := 0; i < 20; i++ {
-		wg.Add(1)
-		go func(n int) {
-			defer wg.Done()
-			<-start
-			release := lt.acquire(string(rune('A' + n)))
-			// hold briefly
+			counters[key]++
 			release()
-		}(i)
+		})
 	}
-	close(start)
-	wg.Wait()
-	if got := lt.size(); got != 0 {
-		t.Fatalf("lock table not drained: size = %d", got)
+	workers.Wait()
+	for key, count := range counters {
+		if count != 50 {
+			t.Errorf("counter %d = %d", key, count)
+		}
 	}
+	if len(table.locks) != 0 {
+		t.Errorf("%d locks are left", len(table.locks))
+	}
+}
+
+func TestLockTableGivesUpWithTheContext(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		table := newLockTable()
+		release, err := table.acquire(t.Context(), "key")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		given := make(chan error)
+		go func() {
+			_, err := table.acquire(ctx, "key")
+			given <- err
+		}()
+		synctest.Wait()
+		cancel()
+		if err := <-given; !errors.Is(err, context.Canceled) {
+			t.Fatalf("acquire() error = %v", err)
+		}
+		release()
+		if release, err = table.acquire(t.Context(), "key"); err != nil {
+			t.Fatal(err)
+		}
+		release()
+		if len(table.locks) != 0 {
+			t.Fatalf("%d locks are left", len(table.locks))
+		}
+	})
 }

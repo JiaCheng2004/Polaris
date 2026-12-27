@@ -1,54 +1,48 @@
 # Examples
 
-Runnable examples for using Polaris.
+Small programs that call a running gateway. The [quick start](../README.md#quick-start) starts one.
+They read these variables:
 
-## curl
+| Variable | Default |
+| --- | --- |
+| `POLARIS_BASE_URL` | `http://localhost:8080` |
+| `POLARIS_API_KEY` | none, which only a gateway without authentication accepts |
+| `POLARIS_MODEL` | `default-chat`, and `default-embed` for embeddings |
 
-`curl/` contains a cookbook of raw HTTP requests against a running gateway
-(default `http://localhost:8080`). Set `POLARIS_KEY` to your API key.
+Run them from the root of the repository.
 
-```bash
-export POLARIS_KEY=sk-...
-./curl/chat.sh
-```
+| Program | curl | Go | TypeScript |
+| --- | --- | --- | --- |
+| an answer | [`chat.sh`](./curl/chat.sh) | [`chat`](./go/chat/main.go) | [`chat.ts`](./typescript/chat.ts) |
+| an answer that arrives piece by piece | [`chat.sh`](./curl/chat.sh) | [`stream`](./go/stream/main.go) | |
+| a model that calls functions of the program | | [`functions`](./go/functions/main.go) | [`functions.ts`](./typescript/functions.ts) |
+| an embedding | [`chat.sh`](./curl/chat.sh) | [`embeddings`](./go/embeddings/main.go) | |
 
-## Go SDK
-
-The Go SDK lives at `github.com/JiaCheng2004/Polaris/pkg/client`. Standalone,
-runnable programs are in `go/`:
-
-```bash
-export POLARIS_API_KEY=sk-...
-go run ./examples/go/chat         # one chat completion
-go run ./examples/go/stream       # streaming chat completion (SSE)
-go run ./examples/go/embeddings   # an embedding vector
-```
-
-Godoc examples for every surface also live in `pkg/client/example_test.go` and
-render on [pkg.go.dev](https://pkg.go.dev/github.com/JiaCheng2004/Polaris/pkg/client).
-
-## TypeScript SDK
-
-The TypeScript SDK is published as `@polaris/sdk` (source in `sdk/typescript/`).
-`typescript/chat.ts` is a runnable consumer example:
+**curl:** an answer, a streamed answer, an embedding, and the list of models
 
 ```bash
-npm install @polaris/sdk
-export POLARIS_API_KEY=sk-...
-npx tsx examples/typescript/chat.ts
+./examples/curl/chat.sh
 ```
 
-## Configuration
+**Go**
 
-Ready-to-copy configuration lives in `config/polaris.example.yaml`. The feature
-guides show focused fragments:
+```bash
+go run ./examples/go/chat       # an answer
+go run ./examples/go/stream     # an answer that is printed while it arrives
+go run ./examples/go/functions  # a model that calls functions of the program
+go run ./examples/go/embeddings # a vector for a text
+```
 
-- Routing & failover — `docs/CONFIGURATION.md`
-- Guardrails — `docs/GUARDRAILS.md`
-- Semantic cache — `docs/SEMANTIC_CACHE.md`
-- MCP gateway — `docs/MCP.md`
+[The package's documentation](https://pkg.go.dev/github.com/JiaCheng2004/Polaris/pkg/client) has an
+example for every kind of request.
 
-## Docker Compose
+**TypeScript**
 
-`deployments/docker-compose.yml` brings up Polaris with Postgres and Redis for a
-production-shaped local stack.
+```bash
+(cd sdk/typescript && npm ci && npm run build)
+npm install --no-save --no-package-lock --prefix examples/typescript ./sdk/typescript
+node examples/typescript/chat.ts
+node examples/typescript/functions.ts # a model that calls functions of the program
+```
+
+[The README of the client](../sdk/typescript/README.md) shows more.

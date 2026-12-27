@@ -22,6 +22,7 @@ type StreamingTranscriptionAdapter interface {
 }
 
 type StreamingTranscriptionSession interface {
+	// Send passes an event on, like AudioSession.Send.
 	Send(event StreamingTranscriptionClientEvent) error
 	Events() <-chan StreamingTranscriptionServerEvent
 	Close() error
@@ -43,15 +44,7 @@ type StreamingTranscriptionSessionDescriptor struct {
 	Model        string `json:"model"`
 	ExpiresAt    int64  `json:"expires_at"`
 	WebSocketURL string `json:"websocket_url"`
-	ClientSecret string `json:"client_secret"`
-}
-
-type StreamingTranscriptSegment struct {
-	ID    int     `json:"id"`
-	Start float64 `json:"start"`
-	End   float64 `json:"end"`
-	Text  string  `json:"text"`
-	Final bool    `json:"final"`
+	ClientSecret string `json:"client_secret,omitempty"`
 }
 
 type StreamingTranscriptionClientEvent struct {
@@ -66,7 +59,7 @@ type StreamingTranscriptionServerEvent struct {
 	EventID    string                                   `json:"event_id,omitempty"`
 	Session    *StreamingTranscriptionSessionDescriptor `json:"session,omitempty"`
 	Text       string                                   `json:"text,omitempty"`
-	Segment    *StreamingTranscriptSegment              `json:"segment,omitempty"`
+	Segment    *TranscriptSegment                       `json:"segment,omitempty"`
 	Transcript *TranscriptResponse                      `json:"transcript,omitempty"`
 	Error      *AudioError                              `json:"error,omitempty"`
 }

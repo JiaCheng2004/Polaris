@@ -1,48 +1,43 @@
-// Package httputil holds the gin-coupled HTTP glue for the gateway layer. The
-// canonical error type and provider-error translation now live in
-// internal/apierror; this package re-exports them (so gateway handlers keep a
-// single import) and adds WriteError, the only piece that depends on gin.
+// Package httputil turns handlers that return errors into gin handlers, and
+// renders the errors of the gateway.
 package httputil
 
 import (
-	"errors"
-	"net/http"
+	"strconv"
+	"time"
 
 	"github.com/JiaCheng2004/Polaris/internal/apierror"
 	"github.com/gin-gonic/gin"
 )
 
-// Re-exported canonical error types (defined in internal/apierror).
-type (
-	APIError             = apierror.APIError
-	ErrorEnvelope        = apierror.ErrorEnvelope
-	ErrorBody            = apierror.ErrorBody
-	ProviderErrorDetails = apierror.ProviderErrorDetails
-)
+// Handler answers a request, or returns the error to answer it with. It may also
+// return an error after it has begun to answer.
+type Handler func(c *gin.Context) error
 
-// Re-exported constructors/helpers (defined in internal/apierror).
-var (
-	NewError                 = apierror.NewError
-	RequestBodyTooLargeError = apierror.RequestBodyTooLargeError
-	IsRequestBodyTooLarge    = apierror.IsRequestBodyTooLarge
-	ProviderAPIError         = apierror.ProviderAPIError
-	ProviderAuthError        = apierror.ProviderAuthError
-	ProviderTransportError   = apierror.ProviderTransportError
-)
-
-// WriteError renders err as the OpenAI-compatible error envelope and aborts the
-// request. Non-APIError values become a generic 500.
-func WriteError(c *gin.Context, err error) {
-	var apiErr *apierror.APIError
-	if !errors.As(err, &apiErr) {
-		apiErr = apierror.NewError(http.StatusInternalServerError, "internal_error", "internal_error", "", "An internal error occurred.")
+// Handle turns h into a gin handler.
+func Handle(h Handler) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if err := h(c); err != nil {
+			WriteError(c, err)
+		}
 	}
-	c.AbortWithStatusJSON(apiErr.Status, apierror.ErrorEnvelope{
-		Error: apierror.ErrorBody{
-			Message: apiErr.Message,
-			Type:    apiErr.Type,
-			Code:    apiErr.Code,
-			Param:   apiErr.Param,
-		},
-	})
+}
+
+// WriteError renders err as the error envelope and aborts the request. An error
+// that is not canonical becomes a generic 500. The access log reports err itself. If
+// the answer has begun, only a broken connection can still tell the caller.
+func WriteError(c *gin.Context, err error) {
+	apiErr := apierror.From(err)
+	if err == nil {
+		err = apiErr
+	}
+	_ = c.Error(err)
+	if c.Writer.Written() {
+		AbortCommittedResponse()
+	}
+	if wait := apiErr.RetryAfter; wait > 0 {
+		seconds := (wait + time.Second - 1) / time.Second
+		c.Header("Retry-After", strconv.FormatInt(int64(seconds), 10))
+	}
+	c.AbortWithStatusJSON(apiErr.Status, apiErr.Envelope())
 }

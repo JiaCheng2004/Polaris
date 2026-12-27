@@ -1,0 +1,27 @@
+{
+  "format_version": 1,
+  "manifest": {
+    "provider_id": "anthropic",
+    "distribution_tier": "core",
+    "adapter_revision": "unverified-pre1",
+    "surfaces": [
+      {
+        "name": "messages",
+        "upstream_revision": "unverified",
+        "stability": "preview",
+        "operations": [
+          {"key":"interactions.text.unary","models":{"family":"anthropic-chat-models"},"features":[{"feature":"text","mode":"native"}],"certification":{"status":"quarantined"}},
+          {"key":"interactions.text.stream","models":{"family":"anthropic-chat-models"},"features":[{"feature":"text","mode":"native"},{"feature":"streaming","mode":"native"}],"certification":{"status":"quarantined"}}
+        ]
+      },
+      {
+        "name": "files",
+        "upstream_revision": "unverified",
+        "stability": "preview",
+        "operations": [
+          {"key":"files.materialize","models":{"family":"anthropic-file-capable-models"},"features":[{"feature":"provider_file","mode":"native"}],"certification":{"status":"quarantined"}}
+        ]
+      }
+    ]
+  }
+}

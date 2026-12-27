@@ -47,7 +47,7 @@ func TestGoldenWireContracts(t *testing.T) {
 	defer anthropicSrv.Close()
 
 	cfg := goldenConfig(openai.URL+"/v1", anthropicSrv.URL)
-	engine := newTestEngine(t, cfg)
+	engine := newGateway(t, Dependencies{Config: cfg})
 
 	for _, tc := range goldenCases() {
 		t.Run(tc.name, func(t *testing.T) {
@@ -97,7 +97,7 @@ func goldenCases() []goldenCase {
 			name:       "chat_completion_openai",
 			method:     http.MethodPost,
 			path:       "/v1/chat/completions",
-			body:       `{"model":"openai/gpt-4o","messages":[{"role":"user","content":"ping"}]}`,
+			body:       `{"model":"openai/gpt-6.2-sol","messages":[{"role":"user","content":"ping"}]}`,
 			kind:       "json",
 			wantStatus: http.StatusOK,
 		},
@@ -113,7 +113,7 @@ func goldenCases() []goldenCase {
 			name:       "chat_completion_stream_openai",
 			method:     http.MethodPost,
 			path:       "/v1/chat/completions",
-			body:       `{"model":"openai/gpt-4o","stream":true,"messages":[{"role":"user","content":"ping"}]}`,
+			body:       `{"model":"openai/gpt-6.2-sol","stream":true,"messages":[{"role":"user","content":"ping"}]}`,
 			kind:       "sse",
 			wantStatus: http.StatusOK,
 		},
@@ -179,7 +179,7 @@ func goldenCases() []goldenCase {
 func goldenConfig(openaiBaseURL, anthropicBaseURL string) *config.Config {
 	return &config.Config{
 		Server: config.ServerConfig{
-			Host:            "127.0.0.1",
+			Host:            "0.0.0.0", // requests of httptest name the host example.com
 			Port:            8080,
 			ReadTimeout:     30 * time.Second,
 			WriteTimeout:    30 * time.Second,
@@ -197,7 +197,7 @@ func goldenConfig(openaiBaseURL, anthropicBaseURL string) *config.Config {
 				BaseURL: openaiBaseURL,
 				Timeout: time.Minute,
 				Models: map[string]config.ModelConfig{
-					"gpt-4o": {
+					"gpt-6.2-sol": {
 						Modality:     modality.ModalityChat,
 						Capabilities: []modality.Capability{modality.CapabilityStreaming, modality.CapabilityJSONMode},
 					},
@@ -221,7 +221,7 @@ func goldenConfig(openaiBaseURL, anthropicBaseURL string) *config.Config {
 			},
 		},
 		Routing: config.RoutingConfig{
-			Aliases: map[string]string{"default-chat": "openai/gpt-4o"},
+			Aliases: map[string]string{"default-chat": "openai/gpt-6.2-sol"},
 		},
 		Observability: config.ObservabilityConfig{
 			Metrics: config.MetricsConfig{Enabled: true, Path: "/metrics"},
@@ -243,13 +243,13 @@ func goldenOpenAIMock(t *testing.T) http.HandlerFunc {
 			if body.Stream {
 				w.Header().Set("Content-Type", "text/event-stream")
 				w.WriteHeader(http.StatusOK)
-				_, _ = w.Write([]byte("data: {\"id\":\"chatcmpl-golden\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"gpt-4o\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\"},\"finish_reason\":null}]}\n\n"))
-				_, _ = w.Write([]byte("data: {\"id\":\"chatcmpl-golden\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"gpt-4o\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"pong\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1,\"total_tokens\":2}}\n\n"))
+				_, _ = w.Write([]byte("data: {\"id\":\"chatcmpl-golden\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"gpt-6.2-sol\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\"},\"finish_reason\":null}]}\n\n"))
+				_, _ = w.Write([]byte("data: {\"id\":\"chatcmpl-golden\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"gpt-6.2-sol\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"pong\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1,\"total_tokens\":2}}\n\n"))
 				_, _ = w.Write([]byte("data: [DONE]\n\n"))
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"id":"chatcmpl-golden","object":"chat.completion","created":1700000000,"model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"pong"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`))
+			_, _ = w.Write([]byte(`{"id":"chatcmpl-golden","object":"chat.completion","created":1700000000,"model":"gpt-6.2-sol","choices":[{"index":0,"message":{"role":"assistant","content":"pong"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`))
 		case "/v1/embeddings":
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"object":"list","model":"text-embedding-3-small","data":[{"object":"embedding","index":0,"embedding":[0.1,0.2,0.3]}],"usage":{"prompt_tokens":1,"total_tokens":1}}`))
@@ -297,7 +297,7 @@ func normalizeGolden(t *testing.T, kind string, body []byte) []byte {
 	t.Helper()
 	if kind == "sse" {
 		var out bytes.Buffer
-		for _, line := range strings.Split(strings.ReplaceAll(string(body), "\r\n", "\n"), "\n") {
+		for line := range strings.SplitSeq(strings.ReplaceAll(string(body), "\r\n", "\n"), "\n") {
 			line = strings.TrimRight(line, " \t")
 			if !strings.HasPrefix(line, "data:") {
 				if line == "" {

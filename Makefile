@@ -1,210 +1,164 @@
-BINARY := polaris
+# The usual commands. Checks of more than a line or two are scripts in scripts/ci, and
+# scripts/tool.sh pins the Go tools. The workflows run the same targets.
+
 CONFIG ?= ./config/polaris.yaml
 STACK ?= local
-LIVE_SMOKE_TIMEOUT ?= 45m
-LOAD_CHECK_TIMEOUT ?= 60m
-GOLANGCI_LINT_VERSION ?= v2.11.4
-GOLANGCI_LINT_MODULE := github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
-GOLANGCI_LINT ?= go run $(GOLANGCI_LINT_MODULE)
-GOSEC_VERSION ?= v2.25.0
-GOSEC_MODULE := github.com/securego/gosec/v2/cmd/gosec@$(GOSEC_VERSION)
-GOSEC ?= go run $(GOSEC_MODULE)
-GOSEC_ALLOWLIST ?= ./config/security/gosec_allowlist.json
+PYTHON ?= python3
+COVERAGE_MIN ?= 85
+export PYTHON COVERAGE_MIN
 
-# Version metadata stamped into `make build` binaries so `--version` is meaningful
-# locally. The release artifacts are stamped by GoReleaser (.goreleaser.yaml) and the
-# Dockerfiles inject the same three vars at image build; this is best-effort from git.
+# What `polaris --version` prints. Releases and images set the same three variables.
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
-COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
-BUILD_DATE ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
-LDFLAGS := -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.buildDate=$(BUILD_DATE)
+COMMIT ?= $(shell git rev-parse HEAD 2>/dev/null || echo unknown)
+BUILD_DATE ?= $(shell git show --no-patch --format=%cI HEAD 2>/dev/null || echo unknown)
+BUILD := CGO_ENABLED=0 go build -trimpath -o ./bin/polaris \
+	-ldflags "-X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.buildDate=$(BUILD_DATE)"
+IMAGE := docker build --build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT) --build-arg BUILD_DATE=$(BUILD_DATE)
 
 .DEFAULT_GOAL := help
+# Many checks install packages or start servers, so they take turns also with make -j.
+.NOTPARALLEL:
+.PHONY: $(shell sed -nE 's/^([a-z][a-z-]*):.*/\1/p' $(firstword $(MAKEFILE_LIST)))
 
-.PHONY: help dev build run test bench lint check check-layering security-check \
-	license-check reuse-check sdk-ts web-console build-console doc-check openapi-lint \
-	docs-config-check migrate docker-build verify-models verify-models-json live-smoke \
-	load-check config-check contract-check release-check panic-scan fmt-check \
-	stack-up stack-down stack-restart stack-logs stack-ps stack-config stack-validate stack-pull
-
-# `help` is generated from the `## ` doc-comments and `##@ ` group headers below, so it
-# can never drift from the real targets. Only the user-facing targets carry a comment;
-# the granular gates stay callable (and CI calls them by name) without cluttering the menu.
-help: ## Show this help
-	@printf "\nPolaris — make targets\n"
-	@awk 'BEGIN {FS = ":.*## "} \
-		/^##@ / {printf "\n\033[1m%s\033[0m\n", substr($$0, 5); next} \
-		/^[a-zA-Z0-9_-]+:.*## / {printf "  \033[36m%-15s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
-	@printf "\n  Vars: CONFIG=%s   STACK=%s (local|prod|dev)\n\n" "$(CONFIG)" "$(STACK)"
+help: ## Show the commands
+	@awk 'BEGIN { FS = ":.*## " } \
+		/^##@ / { printf "\n\033[1m%s\033[0m\n", substr($$0, 5) } \
+		/^[a-z-]+:.*## / { printf "  \033[36m%-15s\033[0m %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
+	@printf '\nSettings: CONFIG=%s STACK=%s (local, dev or prod)\n' '$(CONFIG)' '$(STACK)'
 
 ##@ Develop
-dev: ## Run the gateway from source (CONFIG=...)
+run: ## Run the gateway from source
 	go run ./cmd/polaris --config $(CONFIG)
 
-build: ## Build ./bin/polaris (version-stamped)
-	mkdir -p ./bin
-	go build -ldflags "$(LDFLAGS)" -o ./bin/$(BINARY) ./cmd/polaris
+build: ## Build ./bin/polaris
+	$(BUILD) ./cmd/polaris
 
-run: build ## Build then run ./bin/polaris
-	./bin/$(BINARY) --config $(CONFIG)
+build-console: ## Build ./bin/polaris with the administrative console in it
+	./scripts/build-console.sh
+	$(BUILD) -tags console ./cmd/polaris
 
-migrate: ## Run configured store migrations
+migrate: ## Bring the database up to date
 	go run ./cmd/polaris --config $(CONFIG) --migrate
 
-# Batteries-included binary: builds the console, embeds its assets, and compiles with
-# the `console` build tag so `--console` serves it. The default `make build` stays lean
-# and node-free. The embed dir is restored to its committed placeholder afterwards (the
-# binary already embedded the real assets at compile time).
-build-console: ## Build the binary with the embedded admin console (--console)
-	mkdir -p ./bin
-	cd web/console && npm ci && npm run build
-	rm -rf internal/console/dist/assets
-	cp -R web/console/dist/. internal/console/dist/
-	go build -tags console -ldflags "$(LDFLAGS)" -o ./bin/$(BINARY) ./cmd/polaris
-	@cp internal/console/placeholder.html internal/console/dist/index.html
-	@rm -rf internal/console/dist/assets
-	@echo "Built ./bin/$(BINARY) with the embedded console — run: ./bin/$(BINARY) --config $(CONFIG) --console"
-
-##@ Quality gates
-test: ## Run all tests with the race detector
-	go test -race ./...
-
-lint: ## Run pinned golangci-lint
-	$(GOLANGCI_LINT) run ./...
-
-check: ## Run all fast static gates (fmt, lint, layering, security, licenses, docs, contract)
-	$(MAKE) fmt-check
-	$(MAKE) lint
-	$(MAKE) check-layering
-	$(MAKE) security-check
-	$(MAKE) reuse-check
-	$(MAKE) license-check
-	$(MAKE) doc-check
-	$(MAKE) panic-scan
-	$(MAKE) openapi-lint
-	$(MAKE) docs-config-check
-	$(MAKE) config-check
-	$(MAKE) contract-check
-
-# Full repo-local release gate (runbook precondition; run by release.yml). Layered:
-# static gates -> race tests -> build -> Compose validation -> image. `config-check`
-# already runs `verify-models` against the default config, so it is not repeated here.
-release-check: ## Full repo-local release gate (check + tests + build + docker + compose)
-	$(MAKE) check
-	$(MAKE) test
-	$(MAKE) build
-	$(MAKE) stack-validate STACK=local
-	$(MAKE) stack-validate STACK=prod
-	$(MAKE) stack-validate STACK=dev
-	$(MAKE) docker-build
-
-# ---- Individual gates: composed by `check`/`release-check`; CI also calls them by name ----
-fmt-check:
-	test -z "$$(gofmt -l .)"
-
-check-layering:
-	@echo "Verifying provider/tooling packages never import the gateway layer..."
-	@matches="$$(grep -rl 'JiaCheng2004/Polaris/internal/gateway' internal/provider internal/tooling 2>/dev/null || true)"; \
-	if [ -n "$$matches" ]; then \
-		echo "LAYERING VIOLATION: the following provider/tooling files import internal/gateway:" >&2; \
-		echo "$$matches" >&2; \
-		exit 1; \
-	fi; \
-	echo "OK: no provider/tooling -> gateway imports."
-
-security-check:
-	@mkdir -p ./tmp; \
-	tmp="$$(mktemp ./tmp/gosec-report.XXXXXX.json)"; \
-	log="$$(mktemp ./tmp/gosec-log.XXXXXX.txt)"; \
-	set +e; \
-	$(GOSEC) -quiet -exclude-generated -fmt=json -out "$$tmp" ./... 2>"$$log"; \
-	set +e; \
-	go run ./scripts/securitycheck -report "$$tmp" -allowlist "$(GOSEC_ALLOWLIST)"; \
-	check_status=$$?; \
-	set -e; \
-	if [ $$check_status -ne 0 ]; then cat "$$log" >&2; fi; \
-	rm -f "$$tmp" "$$log"; \
-	exit $$check_status
-
-reuse-check:
-	python3 -m reuse lint
-
-license-check:
-	go run github.com/google/go-licenses/v2@latest check ./cmd/polaris ./pkg/client
-
-doc-check:
-	go run github.com/mgechev/revive@latest -config .revive-doc.toml -set_exit_status ./pkg/client/...
-
-openapi-lint:
-	go run github.com/daveshanley/vacuum@latest lint -r .vacuum.yaml --fail-severity error spec/openapi/polaris.v1.yaml
-
-docs-config-check:
-	bash scripts/docs-config-check.sh
-
-config-check:
-	go test -count=1 ./internal/config ./internal/provider/catalog
-	go run ./cmd/polaris --config ./config/polaris.yaml --verify-models
-	DATABASE_URL='postgres://polaris:polaris@localhost:5432/polaris?sslmode=disable' REDIS_URL='redis://localhost:6379/0' POLARIS_BOOTSTRAP_ADMIN_KEY_HASH='sha256:example' MINIMAX_BASE_URL='https://api.minimax.io' go run ./cmd/polaris --config ./config/polaris.example.yaml --verify-models
-	MINIMAX_BASE_URL='https://api.minimax.io' go run ./cmd/polaris --config ./config/polaris.live-smoke.yaml --verify-models
-
-contract-check:
-	go test -count=1 ./tests/contract
-
-panic-scan:
-	! rg -n "panic\\(" internal --glob '!**/*_test.go'
-
-bench:
-	go test -run '^$$' -bench . -benchmem \
-		./internal/gateway ./internal/guardrails ./internal/routing ./internal/semcache
-
-##@ Providers & load
-verify-models: ## Print the configured model verification summary
+verify-models: ## Show which models the configuration offers
 	go run ./cmd/polaris --config $(CONFIG) --verify-models
 
-verify-models-json:
-	go run ./cmd/polaris --config $(CONFIG) --verify-models-json
+test: ## Run all tests with the race detector
+	go test -count=1 -race ./...
 
-# Real-provider smoke; needs provider API keys in the environment. For the
-# release-blocking strict matrix prefix POLARIS_LIVE_SMOKE_STRICT=1; add
-# POLARIS_LIVE_SMOKE_INCLUDE_OPT_IN=1 to include opt-in models (env vars set before
-# `make` are inherited by the recipe).
-live-smoke: ## Run the env-gated real-provider smoke matrix (needs API keys)
-	POLARIS_LIVE_SMOKE=1 go test -count=1 -timeout $(LIVE_SMOKE_TIMEOUT) ./tests/e2e -run TestLiveSmokeMatrix
+lint: ## Check style, format and security of the Go code
+	./scripts/tool.sh golangci-lint run ./...
 
-load-check:
-	POLARIS_LOAD_CHECK=1 go test -count=1 -timeout $(LOAD_CHECK_TIMEOUT) ./tests/e2e -run TestLoadCheckMatrix
+fmt: ## Format the Go code
+	./scripts/tool.sh golangci-lint fmt ./...
 
-# npm-based CI checks (mirrored by the sdk-typescript / web-console CI jobs).
+bench: ## Run the benchmarks
+	go test -run '^$$' -bench . -benchmem ./internal/gateway ./internal/gateway/responsecache ./internal/guardrails \
+		./internal/jsonstrict ./internal/routing ./internal/semcache
+
+##@ Check
+check: ## Run all static checks
+check: toolchain-check tidy-check requirements-check workflow-check release-config-check lint doc-check \
+	secret-check vulnerability-check reuse-check license-check contracts examples-check
+
+coverage: ## Run all tests, and fail if they cover too little
+	./scripts/ci/coverage.sh
+
+contracts: ## Check the API contracts, the configuration and the generated SDK types
+contracts: openapi-lint asyncapi-lint config-check sdk-drift-check
+	go test -count=1 ./internal/contracttest ./tests/contract
+
+integration: ## Run the integration tests with PostgreSQL, Valkey and S3 in Docker
+	./scripts/ci/integration.sh
+
+verify: ## Run everything that a release has to pass
+verify: check release-repro-check coverage integration sdk-ts web-console docs-build build build-console \
+	stack-check production-smoke docker-smoke
+
+##@ Docker
+docker-build: ## Build the images polaris:dev, polaris:dev-console and polaris-console:dev
+	$(IMAGE) --file deployments/Dockerfile --tag polaris:dev .
+	$(IMAGE) --file deployments/Dockerfile --target console --tag polaris:dev-console .
+	$(IMAGE) --file web/console/Dockerfile --tag polaris-console:dev .
+
+compose-up: ## Start a stack; stack-down, stack-logs, stack-ps and stack-restart exist, too
+compose-up: stack-up
+stack-%:
+	./scripts/stack.sh $* $(STACK)
+
+##@ Providers (needs their keys, and costs money)
+live-smoke: ## Call the models of the configured providers
+	POLARIS_LIVE_SMOKE=1 go test -count=1 -timeout 60m -run '^TestLiveSmoke$$' -v ./tests/e2e
+
+load-check: ## Run the load test
+	POLARIS_LOAD_CHECK=1 go test -count=1 -timeout 60m -run '^TestLoadCheck$$' -v ./tests/e2e
+
+# The single checks, which the targets above and the workflows combine.
+toolchain-check:
+	./scripts/ci/toolchain.sh
+
+tidy-check:
+	go mod tidy -diff
+
+requirements-check:
+	./scripts/ci/requirements.sh
+
+workflow-check:
+	./scripts/ci/workflows.sh
+
+release-config-check:
+	./scripts/tool.sh goreleaser check
+
+release-repro-check:
+	./scripts/ci/release-archives.sh
+
+secret-check:
+	./scripts/ci/secrets.sh
+
+vulnerability-check:
+	./scripts/ci/vulnerabilities.sh
+
+reuse-check:
+	./scripts/ci/reuse.sh
+
+license-check:
+	./scripts/ci/licenses.sh
+
+doc-check:
+	./scripts/tool.sh revive -config .revive-doc.toml -set_exit_status ./pkg/client/...
+
+docs-build:
+	./scripts/ci/docs.sh
+
+openapi-lint:
+	./scripts/tool.sh vacuum lint -r .vacuum.yaml --fail-severity warn --min-score 100 spec/openapi/polaris.v1.yaml
+
+asyncapi-lint:
+	./scripts/ci/asyncapi.sh
+
+config-check:
+	go test -count=1 ./internal/config ./internal/pricing ./internal/provider/catalog
+	./scripts/ci/config.sh
+
+sdk-drift-check:
+	./scripts/ci/sdk-drift.sh
+
+examples-check:
+	./scripts/ci/examples.sh
+
 sdk-ts:
-	cd sdk/typescript && npm install && npm run typecheck && npm test && npm run build && npm publish --dry-run
+	./scripts/ci/sdk.sh
 
 web-console:
-	cd web/console && npm ci && npm run typecheck && npm test && npm run build
+	./scripts/ci/console.sh
 
-##@ Docker & stack
-docker-build: ## Build the Polaris Docker image
-	docker build -f deployments/Dockerfile -t polaris:dev .
+stack-check:
+	./scripts/ci/compose.sh
 
-stack-up: ## Start the Docker stack (STACK=local|prod|dev)
-	STACK=$(STACK) ./scripts/stack.sh up
+production-smoke:
+	./scripts/ci/production-smoke.sh
 
-stack-down: ## Stop the Docker stack
-	STACK=$(STACK) ./scripts/stack.sh down
-
-stack-logs: ## Follow logs for the Docker stack
-	STACK=$(STACK) ./scripts/stack.sh logs
-
-stack-validate: ## Validate the Compose config without rendering secrets
-	STACK=$(STACK) ./scripts/stack.sh validate
-
-stack-restart:
-	STACK=$(STACK) ./scripts/stack.sh restart
-
-stack-ps:
-	STACK=$(STACK) ./scripts/stack.sh ps
-
-stack-config:
-	STACK=$(STACK) ./scripts/stack.sh config
-
-stack-pull:
-	STACK=$(STACK) ./scripts/stack.sh pull
+docker-smoke: docker-build
+	./scripts/ci/image-smoke.sh polaris:dev 65532 8080=/health
+	./scripts/ci/image-smoke.sh polaris:dev-console 65532 8080=/health 8081=/ 8081=/legal/THIRD_PARTY_NOTICES.txt
+	./scripts/ci/image-smoke.sh polaris-console:dev 101 8080=/ 8080=/legal/THIRD_PARTY_NOTICES.txt

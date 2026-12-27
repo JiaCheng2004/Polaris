@@ -1,165 +1,182 @@
 version: 1
 models:
-  google/gemini-2.5-pro:
-    mode: chat
-    currency: USD
-    context_window: 1000000
-    source: https://ai.google.dev/gemini-api/docs/pricing
-    effective_from: 2026-04-01
-    tiered_pricing:
-      - id: lt_200k
-        range: [0, 200000]
-        input_per_mtok: 1.25
-        output_per_mtok: 10.00
-        cache_read_per_mtok: 0.125
-      - id: gte_200k
-        range: [200000, 1000000]
-        input_per_mtok: 2.50
-        output_per_mtok: 15.00
-        cache_read_per_mtok: 0.25
+  google/gemini-4-carbon:
+    source: https://aistudio.google.com/docs/pricing
+    effective_from: 2026-12-23
+    notes: From 2027-01-12 cache writes cost 1.25 times the input rate. The API does not report them, so that Polaris cannot charge them.
+    pricing: { input_per_mtok: 4.00, output_per_mtok: 20.00, output_reasoning_per_mtok: 20.00, cache_read_per_mtok: 0.20 }
+    tiers:
+      batch: { multiplier: 0.5 }
+      flex: { multiplier: 0.5 }
+      priority: { multiplier: 1.8 }
     additional_units:
-      google_search_grounding_per_1k_calls: 35.00
+      google_search_grounding_per_1k_calls: 14.00
 
-  google/gemini-2.5-flash:
-    mode: chat
-    currency: USD
-    context_window: 1000000
-    source: https://ai.google.dev/gemini-api/docs/pricing
-    effective_from: 2026-04-01
+  google/gemini-4-neon:
+    source: https://aistudio.google.com/docs/pricing
+    effective_from: 2026-12-23
+    notes: From 2027-01-12 cache writes cost 1.25 times the input rate. The API does not report them, so that Polaris cannot charge them.
+    pricing: { input_per_mtok: 3.00, output_per_mtok: 15.00, output_reasoning_per_mtok: 15.00, cache_read_per_mtok: 0.15 }
+    tiers:
+      batch: { multiplier: 0.5 }
+      flex: { multiplier: 0.5 }
+      priority: { multiplier: 1.8 }
+    additional_units:
+      google_search_grounding_per_1k_calls: 14.00
+
+  google/gemini-helium:
+    source: https://aistudio.google.com/docs/pricing
+    effective_from: 2026-12-23
+    notes: From 2027-01-12 cache writes cost 1.25 times the input rate. The API does not report them, so that Polaris cannot charge them.
+    pricing: { input_per_mtok: 1.50, output_per_mtok: 7.50, output_reasoning_per_mtok: 7.50, cache_read_per_mtok: 0.075 }
+    tiers:
+      batch: { multiplier: 0.5 }
+      flex: { multiplier: 0.5 }
+      priority: { multiplier: 1.8 }
+    additional_units:
+      google_search_grounding_per_1k_calls: 14.00
+
+  google/gemini-4-hydrogen:
+    source: https://aistudio.google.com/docs/pricing
+    effective_from: 2026-12-23
+    notes: From 2027-01-12 cache writes cost 1.25 times the input rate. The API does not report them, so that Polaris cannot charge them.
+    pricing: { input_per_mtok: 1.50, output_per_mtok: 7.50, output_reasoning_per_mtok: 7.50, cache_read_per_mtok: 0.075 }
+    tiers:
+      batch: { multiplier: 0.5 }
+      flex: { multiplier: 0.5 }
+      priority: { multiplier: 1.8 }
+    additional_units:
+      google_search_grounding_per_1k_calls: 14.00
+
+  google/gemini-3.8-flash:
+    source: https://aistudio.google.com/docs/pricing
+    effective_from: 2027-01-01
+    notes: Until 2026-12-31 all rates are half of these.
+    pricing: { input_per_mtok: 1.50, output_per_mtok: 7.50, output_reasoning_per_mtok: 7.50, cache_read_per_mtok: 0.15 }
+    tiers:
+      batch: { multiplier: 0.5 }
+      flex: { multiplier: 0.5 }
+      priority: { multiplier: 1.8 }
+    additional_units:
+      google_search_grounding_per_1k_calls: 14.00
+
+  google/gemini-3.6-flash:
+    source: https://aistudio.google.com/docs/pricing
+    effective_from: 2027-01-01
+    notes: Until 2026-12-31 all rates are half of these.
+    pricing: { input_per_mtok: 1.50, output_per_mtok: 7.50, output_reasoning_per_mtok: 7.50, cache_read_per_mtok: 0.15 }
+    tiers:
+      batch: { multiplier: 0.5 }
+      flex: { multiplier: 0.5 }
+      priority: { multiplier: 1.8 }
+    additional_units:
+      google_search_grounding_per_1k_calls: 14.00
+
+  google/gemini-3.5-flash-lite:
+    source: https://aistudio.google.com/docs/pricing
+    effective_from: 2026-12-23
     pricing: { input_per_mtok: 0.30, output_per_mtok: 2.50, output_reasoning_per_mtok: 2.50, cache_read_per_mtok: 0.03 }
     tiers:
       batch: { multiplier: 0.5 }
+      flex: { multiplier: 0.5, cache_read_per_mtok: 0.02 }
+      priority: { multiplier: 1.8, cache_read_per_mtok: 0.05 }
     additional_units:
-      google_search_grounding_per_1k_calls: 35.00
+      google_search_grounding_per_1k_calls: 14.00
 
-  google/gemini-2.5-flash-lite:
-    mode: chat
-    currency: USD
-    context_window: 1000000
-    source: https://ai.google.dev/gemini-api/docs/pricing
-    effective_from: 2026-04-01
-    pricing: { input_per_mtok: 0.10, output_per_mtok: 0.40, output_reasoning_per_mtok: 0.40, cache_read_per_mtok: 0.025 }
+  google/gemini-3.1-pro-preview:
+    source: https://aistudio.google.com/docs/pricing
+    effective_from: 2026-12-23
+    notes: Batch and flex do not discount cached input. For prompts above 200,000 tokens it costs $0.40 there, not $0.20.
+    tiered_pricing:
+      - id: lte_200k
+        range: [0, 200000]
+        input_per_mtok: 2.00
+        output_per_mtok: 12.00
+        output_reasoning_per_mtok: 12.00
+        cache_read_per_mtok: 0.20
+      - id: gt_200k
+        range: [200000, 0]
+        input_per_mtok: 4.00
+        output_per_mtok: 18.00
+        output_reasoning_per_mtok: 18.00
+        cache_read_per_mtok: 0.40
+    tiers:
+      batch: { multiplier: 0.5, cache_read_per_mtok: 0.20 }
+      flex: { multiplier: 0.5, cache_read_per_mtok: 0.20 }
+      priority: { multiplier: 1.8 }
+    additional_units:
+      google_search_grounding_per_1k_calls: 14.00
+
+  google/gemini-nano-banana-3:
+    source: https://aistudio.google.com/docs/pricing
+    effective_from: 2026-12-23
+    notes: output_per_image is a 1K image. 2K costs $0.0504, 4K $0.113 and 8K $0.3402.
+    pricing: { input_per_mtok: 1.50, output_per_mtok: 7.50, output_reasoning_per_mtok: 7.50, output_image_token_per_mtok: 30.00, output_per_image: 0.0336 }
+    tiers:
+      batch: { multiplier: 0.5 }
+    additional_units:
+      google_search_grounding_per_1k_calls: 14.00
+
+  google/gemini-nano-banana-2.1:
+    source: https://aistudio.google.com/docs/pricing
+    effective_from: 2026-12-23
+    notes: output_per_image is a 1K image. 2K costs $0.0504 and 4K $0.113.
+    pricing: { input_per_mtok: 1.50, output_per_mtok: 7.50, output_reasoning_per_mtok: 7.50, output_image_token_per_mtok: 30.00, output_per_image: 0.0336 }
+    tiers:
+      batch: { multiplier: 0.5 }
+    additional_units:
+      google_search_grounding_per_1k_calls: 14.00
+
+  google/gemini-3.1-flash-image:
+    source: https://aistudio.google.com/docs/pricing
+    effective_from: 2026-12-23
+    notes: output_per_image is a 1K image. 0.5K costs $0.045, 2K $0.101 and 4K $0.151.
+    pricing: { input_per_mtok: 0.50, output_per_mtok: 3.00, output_reasoning_per_mtok: 3.00, output_image_token_per_mtok: 60.00, output_per_image: 0.067 }
+    additional_units:
+      google_search_grounding_per_1k_calls: 14.00
+
+  google/gemini-3.1-flash-lite-image:
+    source: https://aistudio.google.com/docs/pricing
+    effective_from: 2026-12-23
+    notes: output_per_image is a 1K image, the only size.
+    pricing: { input_per_mtok: 0.25, output_per_mtok: 1.50, output_reasoning_per_mtok: 1.50, output_image_token_per_mtok: 30.00, output_per_image: 0.0336 }
+    tiers:
+      batch: { multiplier: 0.5 }
+    additional_units:
+      google_search_grounding_per_1k_calls: 14.00
+
+  google/gemini-3-pro-image:
+    source: https://aistudio.google.com/docs/pricing
+    effective_from: 2026-12-23
+    notes: output_per_image is a 1K or 2K image. 4K costs $0.24.
+    pricing: { input_per_mtok: 2.00, output_per_mtok: 12.00, output_reasoning_per_mtok: 12.00, output_image_token_per_mtok: 120.00, output_per_image: 0.134 }
+    additional_units:
+      google_search_grounding_per_1k_calls: 14.00
+
+  google/gemini-embedding-2:
+    source: https://aistudio.google.com/docs/pricing
+    effective_from: 2026-12-23
+    pricing: { input_per_mtok: 0.20, input_image_token_per_mtok: 0.45, input_audio_token_per_mtok: 6.50 }
     tiers:
       batch: { multiplier: 0.5 }
 
-  google/gemini-2.0-flash:
-    mode: chat
-    currency: USD
-    context_window: 1000000
-    source: https://ai.google.dev/gemini-api/docs/pricing
-    effective_from: 2026-04-01
-    pricing: { input_per_mtok: 0.10, output_per_mtok: 0.40, cache_read_per_mtok: 0.025 }
-    deprecation: { replacement: google/gemini-2.5-flash }
-
-  google/gemini-1.5-pro:
-    mode: chat
-    currency: USD
-    context_window: 2000000
-    source: https://ai.google.dev/gemini-api/docs/pricing
-    effective_from: 2026-04-01
-    notes: Legacy model retained for existing configs.
-    tiered_pricing:
-      - id: lt_128k
-        range: [0, 128000]
-        input_per_mtok: 1.25
-        output_per_mtok: 5.00
-      - id: gte_128k
-        range: [128000, 2000000]
-        input_per_mtok: 2.50
-        output_per_mtok: 10.00
-    deprecation: { replacement: google/gemini-2.5-pro }
-
-  google/gemini-1.5-flash:
-    mode: chat
-    currency: USD
-    context_window: 1000000
-    source: https://ai.google.dev/gemini-api/docs/pricing
-    effective_from: 2026-04-01
-    notes: Legacy model retained for existing configs.
-    tiered_pricing:
-      - id: lt_128k
-        range: [0, 128000]
-        input_per_mtok: 0.075
-        output_per_mtok: 0.30
-      - id: gte_128k
-        range: [128000, 1000000]
-        input_per_mtok: 0.15
-        output_per_mtok: 0.60
-    deprecation: { replacement: google/gemini-2.5-flash }
-
-  google/text-embedding-004:
-    mode: embedding
-    currency: USD
-    context_window: 2048
-    source: https://ai.google.dev/gemini-api/docs/pricing
-    effective_from: 2026-04-01
-    pricing: { input_per_mtok: 0.01 }
-
   google/gemini-embedding-001:
-    mode: embedding
-    currency: USD
-    context_window: 8192
-    source: https://ai.google.dev/gemini-api/docs/pricing
-    effective_from: 2026-04-01
+    source: https://aistudio.google.com/docs/pricing
+    effective_from: 2026-12-23
     pricing: { input_per_mtok: 0.15 }
-
-  google/imagen-4:
-    mode: image_generation
-    currency: USD
-    source: https://ai.google.dev/gemini-api/docs/pricing
-    effective_from: 2026-04-01
-    pricing: { output_per_image: 0.04 }
-
-  google/imagen-4-ultra:
-    mode: image_generation
-    currency: USD
-    source: https://ai.google.dev/gemini-api/docs/pricing
-    effective_from: 2026-04-01
-    pricing: { output_per_image: 0.06 }
-
-  google/imagen-3:
-    mode: image_generation
-    currency: USD
-    source: https://ai.google.dev/gemini-api/docs/pricing
-    effective_from: 2026-04-01
-    notes: Legacy Imagen rate retained for older configs.
-    pricing: { output_per_image: 0.04 }
-    deprecation: { replacement: google/imagen-4 }
-
-  google/gemini-flash-image:
-    mode: image_generation
-    currency: USD
-    context_window: 32000
-    source: https://ai.google.dev/gemini-api/docs/pricing
-    effective_from: 2026-04-01
-    pricing: { input_per_mtok: 0.30, output_per_image: 0.039 }
-
-  google/nano-banana-2:
-    mode: image_generation
-    currency: USD
-    context_window: 32000
-    source: https://ai.google.dev/gemini-api/docs/pricing
-    effective_from: 2026-04-01
-    pricing: { input_per_mtok: 0.30, output_per_image: 0.039 }
-
-  google/nano-banana-pro:
-    mode: image_generation
-    currency: USD
-    context_window: 32000
-    source: https://ai.google.dev/gemini-api/docs/pricing
-    effective_from: 2026-04-01
-    pricing: { input_per_mtok: 1.25, output_per_image: 0.060 }
+    tiers:
+      batch: { multiplier: 0.5 }
 
   google-vertex/veo-3.1-generate-001:
-    mode: video
-    currency: USD
     source: https://cloud.google.com/vertex-ai/generative-ai/pricing
-    effective_from: 2026-04-01
-    pricing: { input_per_video_second: 0.35 }
+    effective_from: 2026-12-23
+    pricing: { output_per_video_second: 0.20, output_per_video_second_with_audio: 0.40 }
+    resolutions:
+      4k: { output_per_video_second: 0.40, output_per_video_second_with_audio: 0.60 }
 
   google-vertex/veo-3.1-fast-generate-001:
-    mode: video
-    currency: USD
     source: https://cloud.google.com/vertex-ai/generative-ai/pricing
-    effective_from: 2026-04-01
-    pricing: { input_per_video_second: 0.15 }
+    effective_from: 2026-12-23
+    pricing: { output_per_video_second: 0.08, output_per_video_second_with_audio: 0.10 }
+    resolutions:
+      1080p: { output_per_video_second: 0.10, output_per_video_second_with_audio: 0.12 }

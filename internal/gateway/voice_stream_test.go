@@ -8,10 +8,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -19,8 +17,6 @@ import (
 	"github.com/JiaCheng2004/Polaris/internal/config"
 	"github.com/JiaCheng2004/Polaris/internal/gateway/middleware"
 	"github.com/JiaCheng2004/Polaris/internal/modality"
-	"github.com/JiaCheng2004/Polaris/internal/provider"
-	"github.com/JiaCheng2004/Polaris/internal/store/cache"
 	"github.com/gorilla/websocket"
 )
 
@@ -45,7 +41,7 @@ func TestStreamingTranscriptionSessionLifecycleByteDance(t *testing.T) {
 		writeStreamingASRServerFrame(t, conn, streamingASRTestFrame{
 			MessageType:   0x9,
 			Flags:         0x3,
-			Sequence:      int32Ptr(-1),
+			Sequence:      new(int32(-1)),
 			Serialization: 0x1,
 			Compression:   0x1,
 			Payload: mustGzipJSON(t, streamingASRTestResponse{
@@ -92,24 +88,7 @@ func TestStreamingTranscriptionSessionLifecycleByteDance(t *testing.T) {
 		"bytedance-streaming-asr": "bytedance/doubao-streaming-asr-2.0",
 	}
 
-	registry, warnings, err := provider.New(cfg)
-	if err != nil {
-		t.Fatalf("provider.New() error = %v", err)
-	}
-	if len(warnings) != 0 {
-		t.Fatalf("expected no registry warnings, got %v", warnings)
-	}
-
-	engine, err := NewEngine(Dependencies{
-		Config:   cfg,
-		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
-		Store:    testSQLiteStore(t),
-		Cache:    cache.NewMemory(),
-		Registry: registry,
-	})
-	if err != nil {
-		t.Fatalf("NewEngine() error = %v", err)
-	}
+	engine := newGateway(t, Dependencies{Config: cfg})
 	server := httptest.NewServer(engine)
 	defer server.Close()
 
@@ -144,10 +123,7 @@ func TestStreamingTranscriptionSessionLifecycleByteDance(t *testing.T) {
 
 	headers := http.Header{}
 	headers.Set("Authorization", "Bearer "+session.ClientSecret)
-	wsURL := strings.Replace(session.WebSocketURL, "http://", "ws://", 1)
-	if parsed, err := url.Parse(wsURL); err == nil && parsed.Host == "example.com" {
-		wsURL = strings.Replace(server.URL, "http://", "ws://", 1) + parsed.Path
-	}
+	wsURL := strings.Replace(server.URL, "http://", "ws://", 1) + session.WebSocketURL
 	conn, _, err := websocket.DefaultDialer.Dial(wsURL, headers)
 	if err != nil {
 		t.Fatalf("Dial() error = %v", err)
@@ -262,8 +238,8 @@ func writeStreamingASRServerFrame(t *testing.T, conn *websocket.Conn, frame stre
 func encodeStreamingASRTestFrame(frame streamingASRTestFrame) ([]byte, error) {
 	var buf bytes.Buffer
 	buf.WriteByte(0x11)
-	buf.WriteByte(byte(frame.MessageType<<4 | (frame.Flags & 0x0F)))
-	buf.WriteByte(byte((frame.Serialization << 4) | (frame.Compression & 0x0F)))
+	buf.WriteByte(frame.MessageType<<4 | (frame.Flags & 0x0F))
+	buf.WriteByte((frame.Serialization << 4) | (frame.Compression & 0x0F))
 	buf.WriteByte(0)
 	switch frame.Flags & 0x3 {
 	case 0x1, 0x3:
@@ -376,8 +352,4 @@ func gunzipTestBytes(payload []byte) ([]byte, error) {
 		_ = reader.Close()
 	}()
 	return io.ReadAll(reader)
-}
-
-func int32Ptr(value int32) *int32 {
-	return &value
 }

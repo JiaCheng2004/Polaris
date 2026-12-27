@@ -19,6 +19,7 @@ const (
 	AudioServerEventSessionCreated          = "session.created"
 	AudioServerEventSessionUpdated          = "session.updated"
 	AudioServerEventInputAudioCommitted     = "input_audio.committed"
+	AudioServerEventResponseCreated         = "response.created"
 	AudioServerEventResponseAudioDelta      = "response.audio.delta"
 	AudioServerEventResponseAudioDone       = "response.audio.done"
 	AudioServerEventResponseTranscriptDelta = "response.transcript.delta"
@@ -29,7 +30,7 @@ const (
 	AudioServerEventError                   = "error"
 )
 
-// Full-duplex audio uses a provider-neutral session contract so gateway
+// AudioAdapter uses a provider-neutral full-duplex session contract so gateway
 // handlers can expose one realtime surface across different providers and
 // transport implementations.
 type AudioAdapter interface {
@@ -42,6 +43,8 @@ type AudioAdapter interface {
 }
 
 type AudioSession interface {
+	// Send passes an event on. If it returns an error, the provider has not got the
+	// event, and the session goes on without it.
 	Send(event AudioClientEvent) error
 	Events() <-chan AudioServerEvent
 	Close() error
@@ -56,6 +59,10 @@ type AudioSessionConfig struct {
 	OutputAudioFormat string               `json:"output_audio_format,omitempty"`
 	SampleRateHz      int                  `json:"sample_rate_hz,omitempty"`
 	TurnDetection     *TurnDetectionConfig `json:"turn_detection,omitempty"`
+	// MaxOutputTokens is an internal, operator-certified per-response ceiling.
+	// It is injected after model resolution and is never accepted from clients
+	// or embedded in a session capability.
+	MaxOutputTokens int `json:"-"`
 }
 
 type AudioSessionDescriptor struct {
@@ -64,7 +71,7 @@ type AudioSessionDescriptor struct {
 	Model        string `json:"model"`
 	ExpiresAt    int64  `json:"expires_at"`
 	WebSocketURL string `json:"websocket_url"`
-	ClientSecret string `json:"client_secret"`
+	ClientSecret string `json:"client_secret,omitempty"` // only for whoever creates the session
 }
 
 type TurnDetectionConfig struct {
@@ -98,15 +105,32 @@ type AudioServerEvent struct {
 	Transcript string                  `json:"transcript,omitempty"`
 	Usage      *AudioUsage             `json:"usage,omitempty"`
 	Error      *AudioError             `json:"error,omitempty"`
+
+	// ResponseRefused marks the error with which the provider declined a request for
+	// a response. Without it the gateway would wait, and charge, for a response that
+	// never comes.
+	ResponseRefused bool `json:"-"`
 }
 
 type AudioUsage struct {
 	InputAudioSeconds  float64          `json:"input_audio_seconds,omitempty"`
 	OutputAudioSeconds float64          `json:"output_audio_seconds,omitempty"`
+	InputAudioTokens   int              `json:"input_audio_tokens,omitempty"`
+	OutputAudioTokens  int              `json:"output_audio_tokens,omitempty"`
+	CachedAudioTokens  int              `json:"cached_audio_tokens,omitempty"`
+	CachedTextTokens   int              `json:"cached_text_tokens,omitempty"`
 	InputTextTokens    int              `json:"input_text_tokens,omitempty"`
 	OutputTextTokens   int              `json:"output_text_tokens,omitempty"`
 	TotalTokens        int              `json:"total_tokens,omitempty"`
 	Source             TokenCountSource `json:"source,omitempty"`
+}
+
+// Normalized is Usage.Normalized for realtime audio.
+func (u AudioUsage) Normalized() AudioUsage {
+	if u.Source == "" {
+		u.Source = sourceOfCounts(u.InputTextTokens + u.OutputTextTokens + u.InputAudioTokens + u.OutputAudioTokens + u.TotalTokens)
+	}
+	return u
 }
 
 type AudioError struct {
@@ -114,4 +138,6 @@ type AudioError struct {
 	Code    string `json:"code,omitempty"`
 	Message string `json:"message,omitempty"`
 	Param   string `json:"param,omitempty"`
+	// EventID is that of the client's event that was refused.
+	EventID string `json:"event_id,omitempty"`
 }

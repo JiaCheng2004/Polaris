@@ -1,0 +1,812 @@
+asyncapi: 3.1.0
+info:
+  title: Polaris Streaming API
+  version: 0.1.0
+  description: |
+    What Polaris sends and receives while a connection stays open: the events of an
+    interaction (SSE) and those of the two kinds of realtime session (WebSocket).
+
+    The OpenAPI document `spec/openapi/polaris.v1.yaml` describes the requests with
+    which they begin. Schemas that both documents need stand there. It also describes
+    the streams of the compatibility formats, which follow the formats of other vendors.
+  contact:
+    name: Polaris maintainers
+    url: https://github.com/JiaCheng2004/Polaris
+  license:
+    name: Apache-2.0
+    url: https://www.apache.org/licenses/LICENSE-2.0
+  tags:
+    - name: canonical-interactions
+      description: The events of an interaction.
+    - name: realtime-audio
+      description: Spoken conversations with a model.
+    - name: streaming-transcription
+      description: Transcription of speech while it goes on.
+defaultContentType: application/json
+servers:
+  localHTTP:
+    host: "{host}:{port}"
+    protocol: http
+    description: A gateway on this computer.
+    variables:
+      host:
+        default: localhost
+      port:
+        default: "8080"
+    security:
+      - $ref: "#/components/securitySchemes/apiKeyBearer"
+  localWebSocket:
+    host: "{host}:{port}"
+    protocol: ws
+    description: |
+      A gateway on this computer. The `websocket_url` of a session has no host: resolve
+      it against the address that the client uses for HTTP, and use `ws` for `http` and
+      `wss` for `https`.
+    variables:
+      host:
+        default: localhost
+      port:
+        default: "8080"
+    security:
+      - $ref: "#/components/securitySchemes/sessionBearer"
+channels:
+  canonicalInteractionEvents:
+    address: /v1/interactions
+    description: |
+      The answer to a POST with `Accept: text/event-stream`. The name of an SSE event is
+      the `type` of its JSON. Sequence numbers start at zero and grow with every event.
+      `usage.final` comes right before the last event, which says how the interaction
+      ended. There is no `[DONE]`. Lines that begin with a colon only keep the
+      connection open.
+    servers:
+      - $ref: "#/servers/localHTTP"
+    bindings:
+      http:
+        bindingVersion: 0.3.0
+    messages:
+      canonicalEvent:
+        $ref: "#/components/messages/CanonicalEvent"
+  realtimeAudioSession:
+    address: /v1/realtime/sessions/{id}/ws
+    description: |
+      A spoken conversation. `POST /v1/realtime/sessions` prepares it and answers with
+      the address and the secret of this socket.
+
+      The client sends audio or text and asks for an answer with `response.create`. With
+      `server_vad` the model answers by itself when the speaker pauses. An answer begins
+      with `response.created`. It ends with `response.completed`, or with an `error` that
+      has its `response_id`. Only one answer runs at a time.
+
+      What cannot be done is answered with an `error`, and the session goes on. With a
+      hard budget, an answer is paid before the next one begins, so `response.create` can
+      fail with `budget_exceeded`.
+
+      A session takes at most 100,000 events, 128 requests for an answer, 1 MiB of text,
+      and in each direction as much audio as fits into its lifetime. A message can have
+      8 MiB. The client has to answer pings, as WebSocket libraries do by themselves.
+
+      The gateway closes the socket with one of these codes:
+
+      | Code | Meaning |
+      | --- | --- |
+      | 1000 | The client wanted it, or the provider has ended the session. |
+      | 1001 | The session has expired. |
+      | 1008 | The client exceeded a limit of the session. |
+      | 1009 | A message was too large. |
+      | 1011 | The provider or the gateway failed. An `error` came before. |
+      | 1012 | The gateway restarts. A new session reaches another one. |
+    x-polaris-client-message-limit-bytes: 8388608
+    x-polaris-heartbeat:
+      ping_interval_seconds: 20
+      pong_wait_seconds: 45
+      write_deadline_seconds: 10
+    servers:
+      - $ref: "#/servers/localWebSocket"
+    parameters:
+      id:
+        $ref: "#/components/parameters/SessionID"
+    bindings:
+      ws:
+        method: GET
+        headers:
+          $ref: "#/components/schemas/SessionAuthorizationHeaders"
+        bindingVersion: 0.1.0
+    messages:
+      clientEvent:
+        $ref: "#/components/messages/AudioClientEvent"
+      serverEvent:
+        $ref: "#/components/messages/AudioServerEvent"
+  streamingTranscriptionSession:
+    address: /v1/audio/transcriptions/stream/{id}/ws
+    description: |
+      The transcription of speech while it goes on. `POST /v1/audio/transcriptions/stream`
+      prepares it and answers with the address and the secret of this socket.
+
+      The client sends audio and gets the text bit by bit. `input_audio.commit` says that
+      the speech is over; `transcript.completed` then has the whole text. Errors, limits
+      and close codes are those of a realtime audio session.
+    x-polaris-client-message-limit-bytes: 8388608
+    x-polaris-heartbeat:
+      ping_interval_seconds: 20
+      pong_wait_seconds: 45
+      write_deadline_seconds: 10
+    servers:
+      - $ref: "#/servers/localWebSocket"
+    parameters:
+      id:
+        $ref: "#/components/parameters/SessionID"
+    bindings:
+      ws:
+        method: GET
+        headers:
+          $ref: "#/components/schemas/SessionAuthorizationHeaders"
+        bindingVersion: 0.1.0
+    messages:
+      clientEvent:
+        $ref: "#/components/messages/StreamingTranscriptionClientEvent"
+      serverEvent:
+        $ref: "#/components/messages/StreamingTranscriptionServerEvent"
+operations:
+  sendCanonicalInteractionEvents:
+    action: send
+    summary: Polaris sends the events of an interaction.
+    description: They say what the model writes, what it used, and how the interaction ended.
+    tags:
+      - $ref: "#/components/tags/canonicalInteractions"
+    channel:
+      $ref: "#/channels/canonicalInteractionEvents"
+    messages:
+      - $ref: "#/channels/canonicalInteractionEvents/messages/canonicalEvent"
+    bindings:
+      http:
+        method: POST
+        bindingVersion: 0.3.0
+  receiveRealtimeAudioClientEvents:
+    action: receive
+    summary: Polaris receives audio, text, and commands for a spoken conversation.
+    description: An event that Polaris cannot pass on is answered with an `error`.
+    tags:
+      - $ref: "#/components/tags/realtimeAudio"
+    channel:
+      $ref: "#/channels/realtimeAudioSession"
+    messages:
+      - $ref: "#/channels/realtimeAudioSession/messages/clientEvent"
+  sendRealtimeAudioServerEvents:
+    action: send
+    summary: Polaris sends the answers of a model as speech and text.
+    description: The first event is `session.created`.
+    tags:
+      - $ref: "#/components/tags/realtimeAudio"
+    channel:
+      $ref: "#/channels/realtimeAudioSession"
+    messages:
+      - $ref: "#/channels/realtimeAudioSession/messages/serverEvent"
+  receiveStreamingTranscriptionClientEvents:
+    action: receive
+    summary: Polaris receives speech to transcribe.
+    description: An event that Polaris cannot pass on is answered with an `error`.
+    tags:
+      - $ref: "#/components/tags/streamingTranscription"
+    channel:
+      $ref: "#/channels/streamingTranscriptionSession"
+    messages:
+      - $ref: "#/channels/streamingTranscriptionSession/messages/clientEvent"
+  sendStreamingTranscriptionServerEvents:
+    action: send
+    summary: Polaris sends what was said.
+    description: The first event is `session.created`.
+    tags:
+      - $ref: "#/components/tags/streamingTranscription"
+    channel:
+      $ref: "#/channels/streamingTranscriptionSession"
+    messages:
+      - $ref: "#/channels/streamingTranscriptionSession/messages/serverEvent"
+components:
+  tags:
+    canonicalInteractions:
+      name: canonical-interactions
+      description: The events of an interaction.
+    realtimeAudio:
+      name: realtime-audio
+      description: Spoken conversations with a model.
+    streamingTranscription:
+      name: streaming-transcription
+      description: Transcription of speech while it goes on.
+  securitySchemes:
+    apiKeyBearer:
+      type: httpApiKey
+      name: Authorization
+      in: header
+      description: "`Bearer <API key>`"
+    sessionBearer:
+      type: httpApiKey
+      name: Authorization
+      in: header
+      description: |
+        `Bearer <client_secret>`, with the secret of the session. It is not accepted in
+        the address. With project authentication it works once, for the first client that
+        uses it.
+  parameters:
+    SessionID:
+      description: The `id` of the session. It is not a secret.
+  correlationIds:
+    CanonicalInteractionID:
+      description: The interaction, which is the same for all events of a stream.
+      location: $message.payload#/interaction_id
+    EventID:
+      description: The event.
+      location: $message.payload#/event_id
+  messages:
+    CanonicalEvent:
+      name: CanonicalEvent
+      title: Event of an interaction
+      summary: The JSON of one SSE event.
+      contentType: application/json
+      correlationId:
+        $ref: "#/components/correlationIds/CanonicalInteractionID"
+      payload:
+        $ref: "#/components/schemas/CanonicalEvent"
+    AudioClientEvent:
+      name: AudioClientEvent
+      title: Event for a spoken conversation
+      summary: Audio, text, or a command.
+      contentType: application/json
+      correlationId:
+        $ref: "#/components/correlationIds/EventID"
+      payload:
+        $ref: "#/components/schemas/AudioClientEvent"
+      examples:
+        - name: audio
+          payload: {type: input_audio.append, audio: AAECAw==}
+        - name: requestAnswer
+          payload: {type: response.create, event_id: my-event-2}
+    AudioServerEvent:
+      name: AudioServerEvent
+      title: Event of a spoken conversation
+      summary: A part of an answer, or something about the session.
+      contentType: application/json
+      correlationId:
+        $ref: "#/components/correlationIds/EventID"
+      payload:
+        $ref: "#/components/schemas/AudioServerEvent"
+      examples:
+        - name: audio
+          payload: {type: response.audio.delta, event_id: evt_000007, response_id: resp_example, audio: AAECAw==}
+        - name: endOfAnswer
+          payload:
+            type: response.completed
+            event_id: evt_000009
+            response_id: resp_example
+            usage: {input_audio_tokens: 40, output_audio_tokens: 25, input_text_tokens: 12, output_text_tokens: 9, total_tokens: 86, source: provider_reported}
+        - name: refusedEvent
+          payload:
+            type: error
+            event_id: evt_gateway_000001
+            error: {type: conflict_error, code: response_in_progress, message: Audio session is already generating a response., event_id: my-event-2}
+    StreamingTranscriptionClientEvent:
+      name: StreamingTranscriptionClientEvent
+      title: Event for a transcription
+      summary: Audio or a command.
+      contentType: application/json
+      correlationId:
+        $ref: "#/components/correlationIds/EventID"
+      payload:
+        $ref: "#/components/schemas/StreamingTranscriptionClientEvent"
+      examples:
+        - name: audio
+          payload: {type: input_audio.append, audio: AAECAw==}
+    StreamingTranscriptionServerEvent:
+      name: StreamingTranscriptionServerEvent
+      title: Event of a transcription
+      summary: A part of the text, or something about the session.
+      contentType: application/json
+      correlationId:
+        $ref: "#/components/correlationIds/EventID"
+      payload:
+        $ref: "#/components/schemas/StreamingTranscriptionServerEvent"
+      examples:
+        - name: text
+          payload: {type: transcript.delta, event_id: evt_000004, text: hello}
+  schemas:
+    CanonicalEvent:
+      description: |
+        Everything that an event can have. The schema `CanonicalEvent` of the OpenAPI
+        document says which type of event has what, and describes the objects.
+      type: object
+      additionalProperties: false
+      required: [protocol_version, id, sequence, type, timestamp, interaction_id]
+      properties:
+        protocol_version: {const: v1}
+        id: {type: string}
+        sequence: {type: integer, minimum: 0}
+        type:
+          type: string
+          enum:
+            - interaction.created
+            - interaction.queued
+            - interaction.in_progress
+            - interaction.requires_action
+            - interaction.completed
+            - interaction.incomplete
+            - interaction.failed
+            - interaction.cancelled
+            - output_item.added
+            - output_item.completed
+            - content_part.added
+            - content_part.completed
+            - text.delta
+            - refusal.delta
+            - reasoning_summary.delta
+            - function_arguments.delta
+            - audio.delta
+            - mcp.tools.listed
+            - mcp.approval.requested
+            - mcp.approval.resolved
+            - mcp.call.started
+            - mcp.call.completed
+            - mcp.call.failed
+            - continuation.updated
+            - usage.delta
+            - usage.final
+            - warning
+            - provider_extension
+            - error
+        timestamp: {type: string, format: date-time}
+        interaction_id: {type: string}
+        step_id: {type: string}
+        item_id: {type: string}
+        output_index: {type: integer, minimum: 0, description: Position of the item in the output.}
+        content_index: {type: integer, minimum: 0, description: Position of the part in its message.}
+        tool_call_index: {type: integer, minimum: 0, description: "The `index` of the function call."}
+        provider: {type: string}
+        model: {type: string}
+        state: {type: object, description: "`InteractionState`"}
+        item: {type: object, description: "`CanonicalItem`"}
+        part: {type: object, description: "`CanonicalContentPart`"}
+        delta: {type: string}
+        blob_delta: {type: object, description: "`BlobDelta`"}
+        continuation: {type: object, description: "`Continuation`"}
+        usage: {type: object, description: "`CanonicalUsageReport`"}
+        warning: {type: object, description: "`ProtocolWarning`"}
+        error: {type: object, description: "`ProtocolError`"}
+        extension: {type: object, description: "`ProviderExtension`"}
+    SessionAuthorizationHeaders:
+      type: object
+      additionalProperties: true
+      required: [Authorization]
+      properties:
+        Authorization:
+          type: string
+          pattern: '^Bearer .+$'
+        Origin:
+          type: string
+          format: uri
+          description: "Whoever sends it is refused unless `runtime.server.cors.allowed_origins` lists it. The `WebSocket` of web browsers cannot connect, because it cannot send `Authorization`."
+    ClientEventID:
+      description: A name of your choice. An `error` about the event repeats it.
+      type: string
+    ServerEventID:
+      description: Different for every event of the session.
+      type: string
+      minLength: 1
+    ResponseID:
+      description: The answer that the event is about.
+      type: string
+      minLength: 1
+    PCM:
+      description: 16-bit samples in little-endian order, 16,000 per second, one channel, as base64.
+      type: string
+      contentEncoding: base64
+      minLength: 1
+    AudioSession:
+      description: The session without its secret.
+      type: object
+      additionalProperties: false
+      required: [id, object, model, expires_at, websocket_url]
+      properties:
+        id: {type: string, minLength: 1}
+        object: {const: audio.session}
+        model: {type: string}
+        expires_at: {type: integer, description: Unix time.}
+        websocket_url: {type: string}
+    AudioSessionChanges:
+      description: What is absent or empty stays as it is.
+      type: object
+      additionalProperties: false
+      properties:
+        model: {type: string, description: Only the model that the session has.}
+        voice: {type: string, description: It cannot change once the model has spoken (`voice_immutable`).}
+        instructions: {type: string}
+        input_audio_format: {const: pcm16}
+        output_audio_format: {const: pcm16}
+        sample_rate_hz: {const: 16000}
+        turn_detection: {$ref: "../openapi/polaris.v1.yaml#/components/schemas/TurnDetection"}
+    AudioResponseConfig:
+      description: Settings for one answer.
+      type: object
+      additionalProperties: false
+      properties:
+        voice: {type: string}
+        instructions: {type: string}
+    AudioUsage:
+      description: What something has used, as far as the provider tells. Cached tokens are part of the input tokens.
+      type: object
+      additionalProperties: false
+      required: [source]
+      properties:
+        input_audio_seconds: {type: number, minimum: 0}
+        output_audio_seconds: {type: number, minimum: 0}
+        input_audio_tokens: {type: integer, minimum: 0}
+        output_audio_tokens: {type: integer, minimum: 0}
+        cached_audio_tokens: {type: integer, minimum: 0}
+        cached_text_tokens: {type: integer, minimum: 0}
+        input_text_tokens: {type: integer, minimum: 0}
+        output_text_tokens: {type: integer, minimum: 0}
+        total_tokens: {type: integer, minimum: 0}
+        source:
+          type: string
+          enum: [provider_reported, estimated, unavailable]
+    AudioError:
+      description: What did not work. The types and codes are those of the HTTP errors.
+      type: object
+      additionalProperties: false
+      required: [type, code, message]
+      properties:
+        type: {type: string}
+        code: {type: string}
+        message: {type: string}
+        param: {type: string, description: The member of the event that is wrong.}
+        event_id: {type: string, description: "The event of the client that was refused, if it had an ID."}
+    AudioClientEvent:
+      description: What a client can send in a spoken conversation.
+      oneOf:
+        - $ref: "#/components/schemas/AudioSessionUpdate"
+        - $ref: "#/components/schemas/AudioInputAppend"
+        - $ref: "#/components/schemas/AudioInputCommit"
+        - $ref: "#/components/schemas/AudioInputText"
+        - $ref: "#/components/schemas/AudioResponseCreate"
+        - $ref: "#/components/schemas/AudioResponseCancel"
+        - $ref: "#/components/schemas/AudioSessionClose"
+      discriminator: type
+    AudioSessionUpdate:
+      description: Changes the session from now on. `session.updated` confirms it.
+      type: object
+      additionalProperties: false
+      required: [type, session]
+      properties:
+        type: {const: session.update}
+        event_id: {$ref: "#/components/schemas/ClientEventID"}
+        session: {$ref: "#/components/schemas/AudioSessionChanges"}
+    AudioInputAppend:
+      description: More of what the user says.
+      type: object
+      additionalProperties: false
+      required: [type, audio]
+      properties:
+        type: {const: input_audio.append}
+        event_id: {$ref: "#/components/schemas/ClientEventID"}
+        audio: {$ref: "#/components/schemas/PCM"}
+    AudioInputCommit:
+      description: The user has finished speaking. `response.create` does it, too.
+      type: object
+      additionalProperties: false
+      required: [type]
+      properties:
+        type: {const: input_audio.commit}
+        event_id: {$ref: "#/components/schemas/ClientEventID"}
+    AudioInputText:
+      description: Something for the user to say in writing. It goes with the next request for an answer and replaces an earlier text.
+      type: object
+      additionalProperties: false
+      required: [type, text]
+      properties:
+        type: {const: input_text}
+        event_id: {$ref: "#/components/schemas/ClientEventID"}
+        text: {type: string, minLength: 1}
+    AudioResponseCreate:
+      description: Asks for an answer to everything that came since the last one.
+      type: object
+      additionalProperties: false
+      required: [type]
+      properties:
+        type: {const: response.create}
+        event_id: {$ref: "#/components/schemas/ClientEventID"}
+        response: {$ref: "#/components/schemas/AudioResponseConfig"}
+    AudioResponseCancel:
+      description: Stops the answer. What was used until then is charged.
+      type: object
+      additionalProperties: false
+      required: [type]
+      properties:
+        type: {const: response.cancel}
+        event_id: {$ref: "#/components/schemas/ClientEventID"}
+        response_id: {type: string, description: Without it the answer that is running is stopped.}
+    AudioSessionClose:
+      description: Ends the session.
+      type: object
+      additionalProperties: false
+      required: [type]
+      properties:
+        type: {const: session.close}
+        event_id: {$ref: "#/components/schemas/ClientEventID"}
+    AudioServerEvent:
+      description: What a client gets in a spoken conversation. An empty text is left out.
+      oneOf:
+        - $ref: "#/components/schemas/AudioSessionCreated"
+        - $ref: "#/components/schemas/AudioSessionUpdated"
+        - $ref: "#/components/schemas/AudioInputCommitted"
+        - $ref: "#/components/schemas/AudioResponseCreated"
+        - $ref: "#/components/schemas/AudioResponseAudioDelta"
+        - $ref: "#/components/schemas/AudioResponseAudioDone"
+        - $ref: "#/components/schemas/AudioResponseTranscriptDelta"
+        - $ref: "#/components/schemas/AudioResponseTranscriptDone"
+        - $ref: "#/components/schemas/AudioResponseTextDelta"
+        - $ref: "#/components/schemas/AudioResponseTextDone"
+        - $ref: "#/components/schemas/AudioResponseCompleted"
+        - $ref: "#/components/schemas/AudioSessionError"
+      discriminator: type
+    AudioSessionCreated:
+      description: The session is open.
+      type: object
+      additionalProperties: false
+      required: [type, event_id, session]
+      properties:
+        type: {const: session.created}
+        event_id: {$ref: "#/components/schemas/ServerEventID"}
+        session: {$ref: "#/components/schemas/AudioSession"}
+    AudioSessionUpdated:
+      description: An update has been carried out.
+      type: object
+      additionalProperties: false
+      required: [type, event_id]
+      properties:
+        type: {const: session.updated}
+        event_id: {$ref: "#/components/schemas/ServerEventID"}
+    AudioInputCommitted:
+      description: What the user said is part of the conversation.
+      type: object
+      additionalProperties: false
+      required: [type, event_id]
+      properties:
+        type: {const: input_audio.committed}
+        event_id: {$ref: "#/components/schemas/ServerEventID"}
+        transcript: {type: string, description: "What it was, if the provider tells."}
+        usage: {$ref: "#/components/schemas/AudioUsage"}
+    AudioResponseCreated:
+      description: An answer begins.
+      type: object
+      additionalProperties: false
+      required: [type, event_id, response_id]
+      properties:
+        type: {const: response.created}
+        event_id: {$ref: "#/components/schemas/ServerEventID"}
+        response_id: {$ref: "#/components/schemas/ResponseID"}
+    AudioResponseAudioDelta:
+      description: More of the speech.
+      type: object
+      additionalProperties: false
+      required: [type, event_id, response_id, audio]
+      properties:
+        type: {const: response.audio.delta}
+        event_id: {$ref: "#/components/schemas/ServerEventID"}
+        response_id: {$ref: "#/components/schemas/ResponseID"}
+        audio: {$ref: "#/components/schemas/PCM"}
+    AudioResponseAudioDone:
+      description: The speech is complete.
+      type: object
+      additionalProperties: false
+      required: [type, event_id, response_id]
+      properties:
+        type: {const: response.audio.done}
+        event_id: {$ref: "#/components/schemas/ServerEventID"}
+        response_id: {$ref: "#/components/schemas/ResponseID"}
+    AudioResponseTranscriptDelta:
+      description: More of the words that are spoken.
+      type: object
+      additionalProperties: false
+      required: [type, event_id, response_id]
+      properties:
+        type: {const: response.transcript.delta}
+        event_id: {$ref: "#/components/schemas/ServerEventID"}
+        response_id: {$ref: "#/components/schemas/ResponseID"}
+        transcript: {type: string}
+    AudioResponseTranscriptDone:
+      description: All words that are spoken.
+      type: object
+      additionalProperties: false
+      required: [type, event_id, response_id]
+      properties:
+        type: {const: response.transcript.done}
+        event_id: {$ref: "#/components/schemas/ServerEventID"}
+        response_id: {$ref: "#/components/schemas/ResponseID"}
+        transcript: {type: string}
+    AudioResponseTextDelta:
+      description: More of the text from which the speech is made. Only some models have one.
+      type: object
+      additionalProperties: false
+      required: [type, event_id, response_id]
+      properties:
+        type: {const: response.text.delta}
+        event_id: {$ref: "#/components/schemas/ServerEventID"}
+        response_id: {$ref: "#/components/schemas/ResponseID"}
+        text: {type: string}
+    AudioResponseTextDone:
+      description: The whole text from which the speech is made.
+      type: object
+      additionalProperties: false
+      required: [type, event_id, response_id]
+      properties:
+        type: {const: response.text.done}
+        event_id: {$ref: "#/components/schemas/ServerEventID"}
+        response_id: {$ref: "#/components/schemas/ResponseID"}
+        text: {type: string}
+    AudioResponseCompleted:
+      description: The answer is complete.
+      type: object
+      additionalProperties: false
+      required: [type, event_id, response_id]
+      properties:
+        type: {const: response.completed}
+        event_id: {$ref: "#/components/schemas/ServerEventID"}
+        response_id: {$ref: "#/components/schemas/ResponseID"}
+        text: {type: string, description: "The whole text, if the provider repeats it."}
+        usage: {$ref: "#/components/schemas/AudioUsage"}
+    AudioSessionError:
+      description: |
+        Something did not work. With a `response_id` it is the end of that answer. The
+        `type` is then `response_cancelled` or `response_incomplete` if nothing failed.
+      type: object
+      additionalProperties: false
+      required: [type, event_id, error]
+      properties:
+        type: {const: error}
+        event_id: {$ref: "#/components/schemas/ServerEventID"}
+        response_id: {$ref: "#/components/schemas/ResponseID"}
+        usage: {$ref: "#/components/schemas/AudioUsage"}
+        error: {$ref: "#/components/schemas/AudioError"}
+    TranscriptionSession:
+      description: The session without its secret.
+      type: object
+      additionalProperties: false
+      required: [id, object, model, expires_at, websocket_url]
+      properties:
+        id: {type: string, minLength: 1}
+        object: {const: audio.transcription.session}
+        model: {type: string}
+        expires_at: {type: integer, description: Unix time.}
+        websocket_url: {type: string}
+    TranscriptionSessionChanges:
+      description: What is absent or empty stays as it is.
+      type: object
+      additionalProperties: false
+      properties:
+        model: {type: string, description: Only the model that the session has.}
+        input_audio_format: {const: pcm16}
+        sample_rate_hz: {const: 16000}
+        language: {type: string, description: It cannot change once audio was sent (`language_immutable`).}
+        interim_results: {type: boolean}
+        return_utterances: {type: boolean}
+    StreamingTranscriptSegment:
+      type: object
+      additionalProperties: false
+      required: [id, start, end, text]
+      properties:
+        id: {type: integer}
+        start: {type: number, minimum: 0, description: In seconds.}
+        end: {type: number, minimum: 0}
+        text: {type: string}
+    StreamingTranscriptionClientEvent:
+      description: What a client can send in a transcription.
+      oneOf:
+        - $ref: "#/components/schemas/TranscriptionSessionUpdate"
+        - $ref: "#/components/schemas/TranscriptionAudioAppend"
+        - $ref: "#/components/schemas/TranscriptionAudioCommit"
+        - $ref: "#/components/schemas/TranscriptionSessionClose"
+      discriminator: type
+    TranscriptionSessionUpdate:
+      description: Changes the session from now on. `session.updated` confirms it.
+      type: object
+      additionalProperties: false
+      required: [type, session]
+      properties:
+        type: {const: session.update}
+        event_id: {$ref: "#/components/schemas/ClientEventID"}
+        session: {$ref: "#/components/schemas/TranscriptionSessionChanges"}
+    TranscriptionAudioAppend:
+      description: More of the speech.
+      type: object
+      additionalProperties: false
+      required: [type, audio]
+      properties:
+        type: {const: input_audio.append}
+        event_id: {$ref: "#/components/schemas/ClientEventID"}
+        audio: {$ref: "#/components/schemas/PCM"}
+    TranscriptionAudioCommit:
+      description: The speech is over.
+      type: object
+      additionalProperties: false
+      required: [type]
+      properties:
+        type: {const: input_audio.commit}
+        event_id: {$ref: "#/components/schemas/ClientEventID"}
+    TranscriptionSessionClose:
+      description: Ends the session.
+      type: object
+      additionalProperties: false
+      required: [type]
+      properties:
+        type: {const: session.close}
+        event_id: {$ref: "#/components/schemas/ClientEventID"}
+    StreamingTranscriptionServerEvent:
+      description: What a client gets in a transcription.
+      oneOf:
+        - $ref: "#/components/schemas/TranscriptionSessionCreated"
+        - $ref: "#/components/schemas/TranscriptionSessionUpdated"
+        - $ref: "#/components/schemas/TranscriptionInputCommitted"
+        - $ref: "#/components/schemas/TranscriptDelta"
+        - $ref: "#/components/schemas/TranscriptSegmentRecognized"
+        - $ref: "#/components/schemas/TranscriptCompleted"
+        - $ref: "#/components/schemas/TranscriptionError"
+      discriminator: type
+    TranscriptionSessionCreated:
+      description: The session is open.
+      type: object
+      additionalProperties: false
+      required: [type, event_id, session]
+      properties:
+        type: {const: session.created}
+        event_id: {$ref: "#/components/schemas/ServerEventID"}
+        session: {$ref: "#/components/schemas/TranscriptionSession"}
+    TranscriptionSessionUpdated:
+      description: An update has been carried out.
+      type: object
+      additionalProperties: false
+      required: [type, event_id]
+      properties:
+        type: {const: session.updated}
+        event_id: {$ref: "#/components/schemas/ServerEventID"}
+    TranscriptionInputCommitted:
+      description: All speech has arrived.
+      type: object
+      additionalProperties: false
+      required: [type, event_id]
+      properties:
+        type: {const: input_audio.committed}
+        event_id: {$ref: "#/components/schemas/ServerEventID"}
+    TranscriptDelta:
+      description: More of the text. The final text can differ from it.
+      type: object
+      additionalProperties: false
+      required: [type, event_id, text]
+      properties:
+        type: {const: transcript.delta}
+        event_id: {$ref: "#/components/schemas/ServerEventID"}
+        text: {type: string, minLength: 1}
+    TranscriptSegmentRecognized:
+      description: A finished utterance.
+      type: object
+      additionalProperties: false
+      required: [type, event_id, segment]
+      properties:
+        type: {const: transcript.segment}
+        event_id: {$ref: "#/components/schemas/ServerEventID"}
+        segment: {$ref: "#/components/schemas/StreamingTranscriptSegment"}
+    TranscriptCompleted:
+      description: The final text.
+      type: object
+      additionalProperties: false
+      required: [type, event_id, transcript]
+      properties:
+        type: {const: transcript.completed}
+        event_id: {$ref: "#/components/schemas/ServerEventID"}
+        text: {type: string}
+        transcript: {$ref: "../openapi/polaris.v1.yaml#/components/schemas/TranscriptResponse"}
+    TranscriptionError:
+      description: Something did not work.
+      type: object
+      additionalProperties: false
+      required: [type, event_id, error]
+      properties:
+        type: {const: error}
+        event_id: {$ref: "#/components/schemas/ServerEventID"}
+        error: {$ref: "#/components/schemas/AudioError"}

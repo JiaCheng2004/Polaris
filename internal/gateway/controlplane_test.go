@@ -4,19 +4,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/JiaCheng2004/Polaris/internal/config"
 	"github.com/JiaCheng2004/Polaris/internal/gateway/middleware"
 	"github.com/JiaCheng2004/Polaris/internal/modality"
-	"github.com/JiaCheng2004/Polaris/internal/provider"
 	"github.com/JiaCheng2004/Polaris/internal/store"
-	"github.com/JiaCheng2004/Polaris/internal/store/cache"
 	"github.com/JiaCheng2004/Polaris/internal/tooling"
 )
 
@@ -26,31 +23,12 @@ func TestVirtualKeyControlPlaneAndLocalMCP(t *testing.T) {
 	cfg.Auth.BootstrapAdminKeyHash = middleware.HashAPIKey("bootstrap-secret")
 	cfg.ControlPlane.Enabled = true
 	cfg.Tools.Enabled = true
-	cfg.Tools.Local = map[string]config.LocalToolConfig{
-		"echo": {Implementation: "echo"},
-	}
 	cfg.MCP.Enabled = true
 
-	sqliteStore := testSQLiteStore(t)
-	registry, warnings, err := provider.New(cfg)
-	if err != nil {
-		t.Fatalf("provider.New() error = %v", err)
-	}
-	if len(warnings) != 0 {
-		t.Fatalf("expected no registry warnings, got %v", warnings)
-	}
-
-	engine, err := NewEngine(Dependencies{
+	engine := newGateway(t, Dependencies{
 		Config:       cfg,
-		Logger:       slog.New(slog.NewTextHandler(io.Discard, nil)),
-		Store:        sqliteStore,
-		Cache:        cache.NewMemory(),
-		Registry:     registry,
 		ToolRegistry: tooling.NewRegistry(),
 	})
-	if err != nil {
-		t.Fatalf("NewEngine() error = %v", err)
-	}
 
 	projectID := createProjectViaControlPlane(t, engine, "bootstrap-secret", "Acme")
 	toolID := createToolViaControlPlane(t, engine, "bootstrap-secret")
@@ -102,25 +80,7 @@ func TestControlPlaneDisabledHidesManagementEndpoints(t *testing.T) {
 	cfg.Auth.BootstrapAdminKeyHash = middleware.HashAPIKey("bootstrap-secret")
 	cfg.ControlPlane.Enabled = false
 
-	sqliteStore := testSQLiteStore(t)
-	registry, warnings, err := provider.New(cfg)
-	if err != nil {
-		t.Fatalf("provider.New() error = %v", err)
-	}
-	if len(warnings) != 0 {
-		t.Fatalf("expected no registry warnings, got %v", warnings)
-	}
-
-	engine, err := NewEngine(Dependencies{
-		Config:   cfg,
-		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
-		Store:    sqliteStore,
-		Cache:    cache.NewMemory(),
-		Registry: registry,
-	})
-	if err != nil {
-		t.Fatalf("NewEngine() error = %v", err)
-	}
+	engine := newGateway(t, Dependencies{Config: cfg})
 
 	req := httptest.NewRequest(http.MethodPost, "/v1/projects", bytes.NewBufferString(`{"name":"Acme"}`))
 	req.Header.Set("Authorization", "Bearer bootstrap-secret")
@@ -141,25 +101,7 @@ func TestBootstrapAdminRejectsPlaintextStoredHash(t *testing.T) {
 	cfg.Auth.BootstrapAdminKeyHash = "bootstrap-secret"
 	cfg.ControlPlane.Enabled = true
 
-	sqliteStore := testSQLiteStore(t)
-	registry, warnings, err := provider.New(cfg)
-	if err != nil {
-		t.Fatalf("provider.New() error = %v", err)
-	}
-	if len(warnings) != 0 {
-		t.Fatalf("expected no registry warnings, got %v", warnings)
-	}
-
-	engine, err := NewEngine(Dependencies{
-		Config:   cfg,
-		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
-		Store:    sqliteStore,
-		Cache:    cache.NewMemory(),
-		Registry: registry,
-	})
-	if err != nil {
-		t.Fatalf("NewEngine() error = %v", err)
-	}
+	engine := newGateway(t, Dependencies{Config: cfg})
 
 	req := httptest.NewRequest(http.MethodPost, "/v1/projects", bytes.NewBufferString(`{"name":"Acme"}`))
 	req.Header.Set("Authorization", "Bearer bootstrap-secret")
@@ -178,7 +120,7 @@ func TestMCPDisabledHidesBrokerEndpoints(t *testing.T) {
 	cfg := testConfig(t)
 	cfg.MCP.Enabled = false
 
-	engine := newTestEngine(t, cfg)
+	engine := newGateway(t, Dependencies{Config: cfg})
 	req := httptest.NewRequest(http.MethodGet, "/mcp/binding-local", nil)
 	res := httptest.NewRecorder()
 	engine.ServeHTTP(res, req)
@@ -216,20 +158,10 @@ func TestMCPToolsDisabledBlocksLocalToolBindings(t *testing.T) {
 		t.Fatalf("CreateMCPBinding() error = %v", err)
 	}
 
-	registry, _, err := provider.New(cfg)
-	if err != nil {
-		t.Fatalf("provider.New() error = %v", err)
-	}
-	engine, err := NewEngine(Dependencies{
-		Config:   cfg,
-		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
-		Store:    sqliteStore,
-		Cache:    cache.NewMemory(),
-		Registry: registry,
+	engine := newGateway(t, Dependencies{
+		Config:      cfg,
+		Persistence: NewEvaluationPersistence(sqliteStore),
 	})
-	if err != nil {
-		t.Fatalf("NewEngine() error = %v", err)
-	}
 
 	req := httptest.NewRequest(http.MethodGet, "/mcp/binding-local", nil)
 	res := httptest.NewRecorder()
@@ -250,7 +182,11 @@ func TestMCPProxyStripsCallerCredentials(t *testing.T) {
 		}
 		upstreamHeaders = r.Header.Clone()
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"ok":true}`))
+		w.Header().Set("Mcp-Session-Id", "upstream-session")
+		w.Header().Set("Connection", "X-Upstream-Secret")
+		w.Header().Set("X-Upstream-Secret", "must-not-leak")
+		w.Header().Set("Set-Cookie", "upstream=must-not-leak")
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{}}`))
 	}))
 	defer upstream.Close()
 
@@ -271,22 +207,12 @@ func TestMCPProxyStripsCallerCredentials(t *testing.T) {
 		t.Fatalf("CreateMCPBinding() error = %v", err)
 	}
 
-	registry, _, err := provider.New(cfg)
-	if err != nil {
-		t.Fatalf("provider.New() error = %v", err)
-	}
-	engine, err := NewEngine(Dependencies{
-		Config:   cfg,
-		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
-		Store:    sqliteStore,
-		Cache:    cache.NewMemory(),
-		Registry: registry,
+	engine := newGateway(t, Dependencies{
+		Config:      cfg,
+		Persistence: NewEvaluationPersistence(sqliteStore),
 	})
-	if err != nil {
-		t.Fatalf("NewEngine() error = %v", err)
-	}
 
-	req := httptest.NewRequest(http.MethodPost, "/mcp/binding-upstream/rpc", bytes.NewBufferString(`{"jsonrpc":"2.0"}`))
+	req := httptest.NewRequest(http.MethodPost, "/mcp/binding-upstream/rpc", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
 	req.Header.Set("Authorization", "Bearer caller-token")
 	req.Header.Set("Cookie", "session=caller")
 	req.Header.Set("X-API-Key", "caller-key")
@@ -312,6 +238,14 @@ func TestMCPProxyStripsCallerCredentials(t *testing.T) {
 	}
 	if upstreamHeaders.Get("Content-Type") != "application/json" || upstreamHeaders.Get("Accept") != "application/json" || upstreamHeaders.Get("Mcp-Session-Id") != "session-123" {
 		t.Fatalf("expected safe MCP headers to be forwarded, got %#v", upstreamHeaders)
+	}
+	if res.Header().Get("Content-Type") != "application/json" || res.Header().Get("Mcp-Session-Id") != "upstream-session" {
+		t.Fatalf("expected safe upstream response headers, got %#v", res.Header())
+	}
+	for _, forbidden := range []string{"Connection", "X-Upstream-Secret", "Set-Cookie"} {
+		if value := res.Header().Get(forbidden); value != "" {
+			t.Fatalf("upstream response leaked %s=%q", forbidden, value)
+		}
 	}
 }
 
@@ -343,24 +277,10 @@ func TestControlPlaneEnabledRequiresAdmin(t *testing.T) {
 		t.Fatalf("CreateVirtualKey() error = %v", err)
 	}
 
-	registry, warnings, err := provider.New(cfg)
-	if err != nil {
-		t.Fatalf("provider.New() error = %v", err)
-	}
-	if len(warnings) != 0 {
-		t.Fatalf("expected no registry warnings, got %v", warnings)
-	}
-
-	engine, err := NewEngine(Dependencies{
-		Config:   cfg,
-		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
-		Store:    sqliteStore,
-		Cache:    cache.NewMemory(),
-		Registry: registry,
+	engine := newGateway(t, Dependencies{
+		Config:      cfg,
+		Persistence: NewEvaluationPersistence(sqliteStore),
 	})
-	if err != nil {
-		t.Fatalf("NewEngine() error = %v", err)
-	}
 
 	req := httptest.NewRequest(http.MethodPost, "/v1/projects", bytes.NewBufferString(`{"name":"Acme"}`))
 	req.Header.Set("Authorization", "Bearer "+userRaw)
@@ -381,21 +301,7 @@ func TestControlPlaneRejectsInvalidAllowedModalities(t *testing.T) {
 	cfg.Auth.BootstrapAdminKeyHash = middleware.HashAPIKey("bootstrap-secret")
 	cfg.ControlPlane.Enabled = true
 
-	sqliteStore := testSQLiteStore(t)
-	registry, _, err := provider.New(cfg)
-	if err != nil {
-		t.Fatalf("provider.New() error = %v", err)
-	}
-	engine, err := NewEngine(Dependencies{
-		Config:   cfg,
-		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
-		Store:    sqliteStore,
-		Cache:    cache.NewMemory(),
-		Registry: registry,
-	})
-	if err != nil {
-		t.Fatalf("NewEngine() error = %v", err)
-	}
+	engine := newGateway(t, Dependencies{Config: cfg})
 
 	projectID := createProjectViaControlPlane(t, engine, "bootstrap-secret", "Acme")
 	body := []byte(`{
@@ -456,36 +362,22 @@ func TestVirtualKeyHardBudgetBlocksInferenceRequest(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("CreateBudget() error = %v", err)
 	}
-	if err := sqliteStore.LogRequest(context.Background(), store.RequestLog{
+	if err := sqliteStore.LogRequestBatch(context.Background(), []store.RequestLog{{
 		RequestID:  "req_budget",
 		KeyID:      key.ID,
 		ProjectID:  project.ID,
-		Model:      "openai/gpt-4o",
+		Model:      "openai/gpt-6.2-sol",
 		Modality:   modality.ModalityChat,
 		StatusCode: http.StatusOK,
 		CreatedAt:  time.Now().UTC(),
-	}); err != nil {
-		t.Fatalf("LogRequest() error = %v", err)
+	}}); err != nil {
+		t.Fatalf("LogRequestBatch() error = %v", err)
 	}
 
-	registry, warnings, err := provider.New(cfg)
-	if err != nil {
-		t.Fatalf("provider.New() error = %v", err)
-	}
-	if len(warnings) != 0 {
-		t.Fatalf("expected no registry warnings, got %v", warnings)
-	}
-
-	engine, err := NewEngine(Dependencies{
-		Config:   cfg,
-		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
-		Store:    sqliteStore,
-		Cache:    cache.NewMemory(),
-		Registry: registry,
+	engine := newGateway(t, Dependencies{
+		Config:      cfg,
+		Persistence: NewEvaluationPersistence(sqliteStore),
 	})
-	if err != nil {
-		t.Fatalf("NewEngine() error = %v", err)
-	}
 
 	req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
 	req.Header.Set("Authorization", "Bearer "+virtualKeyRaw)

@@ -11,15 +11,22 @@ import (
 	"time"
 
 	"github.com/JiaCheng2004/Polaris/internal/apierror"
+	"github.com/JiaCheng2004/Polaris/internal/config"
+	"github.com/JiaCheng2004/Polaris/internal/execution"
 	"github.com/JiaCheng2004/Polaris/internal/modality"
-	"github.com/JiaCheng2004/Polaris/internal/provider/common/openaicompat"
+	"github.com/JiaCheng2004/Polaris/internal/provider/core"
 	"github.com/JiaCheng2004/Polaris/internal/transport"
 )
 
 type ImageAdapter struct {
-	client *Client
-	model  string
+	client      *Client
+	model       string
+	assetClient interface {
+		Do(*http.Request) (*http.Response, error)
+	}
 }
+
+const maxQwenImageBytes int64 = 25 << 20
 
 type imageRequest struct {
 	Model      string           `json:"model"`
@@ -64,12 +71,23 @@ type imageResponse struct {
 
 func NewImageAdapter(client *Client, model string) *ImageAdapter {
 	return &ImageAdapter{
-		client: client,
-		model:  model,
+		client:      client,
+		model:       model,
+		assetClient: transport.NewSSRFClient(config.FileSSRFConfig{}, 30*time.Second, nil),
 	}
 }
 
 func (a *ImageAdapter) Generate(ctx context.Context, req *modality.ImageRequest) (*modality.ImageResponse, error) {
+	maxImages := max(req.N, 1)
+	attempts := 1
+	if req.ResponseFormat == "b64_json" {
+		attempts += maxImages
+	}
+	callCtx, release, err := execution.ReserveOutboundAttempts(ctx, attempts)
+	if err != nil {
+		return nil, apierror.ProviderTransportError(err, "Qwen")
+	}
+	defer release()
 	content := []imageContentPart{{Text: req.Prompt}}
 	references, err := referenceImageParts(req.ReferenceImages)
 	if err != nil {
@@ -78,7 +96,7 @@ func (a *ImageAdapter) Generate(ctx context.Context, req *modality.ImageRequest)
 	content = append(content, references...)
 
 	payload := imageRequest{
-		Model: providerImageModelName(req.Model, a.model),
+		Model: core.ProviderModelName(req.Model, a.model),
 		Input: imageInput{
 			Messages: []imageMessage{{
 				Role:    "user",
@@ -89,23 +107,35 @@ func (a *ImageAdapter) Generate(ctx context.Context, req *modality.ImageRequest)
 	}
 
 	var response imageResponse
-	if err := a.json(ctx, "/services/aigc/multimodal-generation/generation", payload, &response); err != nil {
+	if err := a.jsonValidate(callCtx, "/services/aigc/multimodal-generation/generation", payload, &response, func() error {
+		return validateImageResponse(response, maxImages)
+	}); err != nil {
 		return nil, err
 	}
-	return a.translateImageResponse(ctx, response, req.ResponseFormat)
+	return a.translateImageResponse(callCtx, response, req.ResponseFormat, maxImages)
 }
 
 func (a *ImageAdapter) Edit(ctx context.Context, req *modality.ImageEditRequest) (*modality.ImageResponse, error) {
+	maxImages := max(req.N, 1)
+	attempts := 1
+	if req.ResponseFormat == "b64_json" {
+		attempts += maxImages
+	}
+	callCtx, release, err := execution.ReserveOutboundAttempts(ctx, attempts)
+	if err != nil {
+		return nil, apierror.ProviderTransportError(err, "Qwen")
+	}
+	defer release()
 	content := []imageContentPart{
 		{Image: dataURI(req.ImageType, req.Image)},
 		{Text: req.Prompt},
 	}
 	if len(req.Mask) > 0 {
-		content = append(content, imageContentPart{Image: dataURI(req.MaskType, req.Mask)})
+		content = append(content, imageContentPart{Image: dataURI("image/png", req.Mask)})
 	}
 
 	payload := imageRequest{
-		Model: providerImageModelName(req.Model, a.model),
+		Model: core.ProviderModelName(req.Model, a.model),
 		Input: imageInput{
 			Messages: []imageMessage{{
 				Role:    "user",
@@ -116,13 +146,15 @@ func (a *ImageAdapter) Edit(ctx context.Context, req *modality.ImageEditRequest)
 	}
 
 	var response imageResponse
-	if err := a.json(ctx, "/services/aigc/multimodal-generation/generation", payload, &response); err != nil {
+	if err := a.jsonValidate(callCtx, "/services/aigc/multimodal-generation/generation", payload, &response, func() error {
+		return validateImageResponse(response, maxImages)
+	}); err != nil {
 		return nil, err
 	}
-	return a.translateImageResponse(ctx, response, req.ResponseFormat)
+	return a.translateImageResponse(callCtx, response, req.ResponseFormat, maxImages)
 }
 
-func (a *ImageAdapter) json(ctx context.Context, path string, body any, out any) error {
+func (a *ImageAdapter) jsonValidate(ctx context.Context, path string, body any, out any, validate func() error) error {
 	payload, err := json.Marshal(body)
 	if err != nil {
 		return fmt.Errorf("marshal qwen image request: %w", err)
@@ -137,29 +169,34 @@ func (a *ImageAdapter) json(ctx context.Context, path string, body any, out any)
 	}()
 
 	if resp.StatusCode >= http.StatusBadRequest {
-		return a.client.APIError(resp)
+		return a.client.ResponseError(resp)
 	}
-	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
-		return apierror.NewError(http.StatusBadGateway, "provider_error", "provider_invalid_response", "", "Qwen returned an invalid JSON response.")
+	if err := transport.DecodeJSONResponse(resp.Body, resp.ContentLength, 0, out, "Qwen"); err != nil {
+		return err
 	}
-	return nil
+	return transport.ValidateResponse(resp.Body, validate)
 }
 
 // do routes the image request (which targets a different base URL than the chat
 // endpoint) through the shared transport core: Bearer auth, the provider's
-// configured retry count, jittered backoff, and the B2 fix. The absolute URL is
-// passed verbatim.
+// configured retry policy, attempt accounting, and response-health
+// attribution. The absolute URL is passed verbatim.
 func (a *ImageAdapter) do(ctx context.Context, path string, payload []byte) (*http.Response, error) {
-	return a.client.Core().Do(ctx, transport.Request{
+	return a.client.Do(ctx, transport.Request{
 		Method:      http.MethodPost,
 		Path:        imageAPIBaseURL(a.client.BaseURL()) + path,
 		Body:        payload,
 		ContentType: "application/json",
 		Accept:      "application/json",
+		Streaming:   true,
 	})
 }
 
-func (a *ImageAdapter) translateImageResponse(ctx context.Context, response imageResponse, requestedFormat string) (*modality.ImageResponse, error) {
+func (a *ImageAdapter) translateImageResponse(ctx context.Context, response imageResponse, requestedFormat string, maxImages int) (*modality.ImageResponse, error) {
+	if err := validateImageResponse(response, maxImages); err != nil {
+		return nil, err
+	}
+
 	var items []modality.ImageResultData
 	for _, choice := range response.Output.Choices {
 		revisedPrompt := ""
@@ -184,13 +221,28 @@ func (a *ImageAdapter) translateImageResponse(ctx context.Context, response imag
 			items = append(items, item)
 		}
 	}
-	if len(items) == 0 {
-		return nil, apierror.NewError(http.StatusBadGateway, "provider_error", "provider_invalid_response", "", "Qwen returned an image response without image data.")
-	}
 	return &modality.ImageResponse{
 		Created: time.Now().Unix(),
 		Data:    items,
 	}, nil
+}
+
+func validateImageResponse(response imageResponse, maxImages int) error {
+	imageCount := 0
+	for _, choice := range response.Output.Choices {
+		for _, content := range choice.Message.Content {
+			if strings.TrimSpace(content.Image) != "" {
+				imageCount++
+			}
+		}
+	}
+	if imageCount > maxImages {
+		return apierror.InvalidResponse("Qwen returned more images than requested.")
+	}
+	if imageCount == 0 {
+		return apierror.InvalidResponse("Qwen returned an image response without image data.")
+	}
+	return nil
 }
 
 func (a *ImageAdapter) fetchImageAsBase64(ctx context.Context, imageURL string) (string, error) {
@@ -198,7 +250,7 @@ func (a *ImageAdapter) fetchImageAsBase64(ctx context.Context, imageURL string) 
 	if err != nil {
 		return "", fmt.Errorf("build qwen image fetch request: %w", err)
 	}
-	resp, err := a.client.HTTPClient().Do(req)
+	resp, err := a.assetClient.Do(req)
 	if err != nil {
 		return "", apierror.ProviderTransportError(err, "Qwen")
 	}
@@ -206,11 +258,23 @@ func (a *ImageAdapter) fetchImageAsBase64(ctx context.Context, imageURL string) 
 		_ = resp.Body.Close()
 	}()
 	if resp.StatusCode >= http.StatusBadRequest {
-		return "", apierror.NewError(http.StatusBadGateway, "provider_error", "provider_invalid_response", "", "Qwen image download failed.")
+		return "", apierror.InvalidResponse("Qwen image download failed.")
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 25<<20))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxQwenImageBytes+1))
 	if err != nil {
-		return "", apierror.NewError(http.StatusBadGateway, "provider_error", "provider_invalid_response", "", "Qwen image download failed.")
+		responseErr := apierror.InvalidResponse("Qwen image download failed.")
+		transport.MarkProviderResponseFailure(resp.Body, responseErr)
+		return "", responseErr
+	}
+	if int64(len(data)) > maxQwenImageBytes {
+		responseErr := transport.ResponseTooLargeError("Qwen", "image download", maxQwenImageBytes)
+		transport.MarkProviderResponseFailure(resp.Body, responseErr)
+		return "", responseErr
+	}
+	if contentType := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type"))); contentType != "" && !strings.HasPrefix(contentType, "image/") {
+		responseErr := apierror.InvalidResponse("Qwen image download returned a non-image content type.")
+		transport.MarkProviderResponseFailure(resp.Body, responseErr)
+		return "", responseErr
 	}
 	return base64.StdEncoding.EncodeToString(data), nil
 }
@@ -255,15 +319,11 @@ func imageAPIBaseURL(baseURL string) string {
 	}
 }
 
-func providerImageModelName(requestModel string, fallbackModel string) string {
-	return openaicompat.ProviderModelName(requestModel, fallbackModel)
-}
-
 func referenceImageParts(values []string) ([]imageContentPart, error) {
 	parts := make([]imageContentPart, 0, len(values))
 	for _, value := range values {
 		if strings.TrimSpace(value) == "" {
-			return nil, apierror.NewError(http.StatusBadRequest, "invalid_request_error", "invalid_reference_image", "reference_images", "Reference images must not be empty.")
+			return nil, apierror.InvalidRequest("invalid_reference_image", "reference_images", "Reference images must not be empty.")
 		}
 		if !strings.HasPrefix(value, "http://") && !strings.HasPrefix(value, "https://") && !strings.HasPrefix(value, "data:") {
 			value = "data:image/png;base64," + value

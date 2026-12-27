@@ -1,0 +1,7 @@
+file:
+  metadata:
+    # GoReleaser scans archives through a random temporary extraction path.
+    # Package inventories and the archive component remain intact, while
+    # disabling file components prevents that host-specific path from entering
+    # published CycloneDX documents.
+    selection: none

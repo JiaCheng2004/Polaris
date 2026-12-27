@@ -1,3 +1,4 @@
+// Package qwen is the adapter for Alibaba's Qwen Model Studio.
 package qwen
 
 import (
@@ -8,5 +9,10 @@ import (
 type Client = openaicompat.Client
 
 func NewClient(cfg config.ProviderConfig) *Client {
-	return openaicompat.NewClient("qwen", "Qwen", cfg, "https://dashscope.aliyuncs.com/compatible-mode/v1", nil)
+	return openaicompat.NewClient(openaicompat.Profile{
+		Slug:          "qwen",
+		Name:          "Qwen",
+		BaseURL:       "https://dashscope.aliyuncs.com/compatible-mode/v1",
+		AdjustRequest: adjustChatRequest,
+	}, cfg)
 }

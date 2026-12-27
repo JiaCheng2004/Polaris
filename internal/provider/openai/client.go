@@ -1,36 +1,37 @@
+// Package openai implements the adapters for OpenAI's API.
 package openai
 
 import (
 	"github.com/JiaCheng2004/Polaris/internal/apierror"
 	"github.com/JiaCheng2004/Polaris/internal/config"
+	"github.com/JiaCheng2004/Polaris/internal/provider/common/chattools"
 	"github.com/JiaCheng2004/Polaris/internal/provider/common/openaicompat"
 )
 
-// Client wraps the shared OpenAI-compatible transport with OpenAI's defaults.
-// Chat and embeddings run through the compat base; the unique OpenAI adapters
-// (image, voice, video, files, batch, responses, realtime) reach the underlying
-// http.Client and credentials via the embedded compat client's accessors.
-type Client struct {
-	*openaicompat.Client
-}
+// Client is the connection to OpenAI, for the shared chat and embeddings
+// adapters as well as for the ones in this package.
+type Client = openaicompat.Client
 
-// NewClient builds an OpenAI client on the shared transport core.
 func NewClient(cfg config.ProviderConfig) *Client {
-	return &Client{Client: openaicompat.NewClient("openai", "OpenAI", cfg, "https://api.openai.com/v1", nil)}
+	return openaicompat.NewClient(openaicompat.Profile{
+		Slug:          "openai",
+		Name:          "OpenAI",
+		BaseURL:       "https://api.openai.com/v1",
+		Efforts:       efforts,
+		AdjustRequest: adjustChatRequest,
+	}, cfg)
 }
 
-// The following unexported delegators keep the historical helper names used
-// throughout the OpenAI adapter files while routing to the single shared
-// implementation in the compat package.
-
-func providerModelName(requestModel, fallbackModel string) string {
-	return openaicompat.ProviderModelName(requestModel, fallbackModel)
+var efforts = chattools.Efforts{
+	{Model: "gpt-5.4", Levels: []string{"none", "low", "medium", "high", "xhigh"}},
+	{Model: "gpt-5.5", Levels: []string{"none", "low", "medium", "high", "xhigh"}},
+	{Model: "gpt-6-astra", Levels: []string{"low", "medium", "high", "xhigh", "max"}},
+	{Model: "gpt-6.1-sol", Levels: []string{"low", "medium", "high", "xhigh", "max"}},
+	{Model: "gpt-6.2-", Levels: []string{"low", "medium", "high", "xhigh", "max"}},
+	{Model: "gpt-6.3-", Levels: []string{"low", "medium", "high", "xhigh", "max"}},
+	{Levels: []string{"none", "low", "medium", "high", "xhigh", "max"}},
 }
 
-func firstNonEmpty(values ...string) string {
-	return openaicompat.FirstNonEmpty(values...)
-}
-
-func translateTransportError(err error, providerName string) error {
-	return apierror.ProviderTransportError(err, providerName)
+func invalidResponse(problem string) error {
+	return apierror.InvalidResponse("OpenAI " + problem)
 }

@@ -12,7 +12,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/propagation"
-	semconv "go.opentelemetry.io/otel/semconv/v1.26.0"
+	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -60,8 +60,8 @@ func (t *ProviderTransport) RoundTrip(req *http.Request) (*http.Response, error)
 	ctx, span := StartClientSpan(req.Context(), "provider.http",
 		attribute.String("polaris.provider", t.provider),
 		semconv.HTTPRequestMethodKey.String(req.Method),
-		attribute.String("http.target", req.URL.Path),
-		attribute.String("server.address", req.URL.Host),
+		semconv.URLPath(req.URL.Path),
+		semconv.ServerAddress(req.URL.Hostname()),
 	)
 	defer span.End()
 

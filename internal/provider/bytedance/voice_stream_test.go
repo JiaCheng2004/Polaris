@@ -79,7 +79,7 @@ func TestStreamingTranscriptionAdapterRoundTrip(t *testing.T) {
 		writeStreamingASRServerFrame(t, conn, streamingASRFrame{
 			MessageType:   streamingASRMessageTypeFullServer,
 			Flags:         streamingASRFlagSequencePositive,
-			Sequence:      int32Ptr(1),
+			Sequence:      new(int32(1)),
 			Serialization: streamingASRSerializationJSON,
 			Compression:   streamingASRCompressionGzip,
 			Payload: mustGzipJSON(t, sttResponse{
@@ -92,7 +92,7 @@ func TestStreamingTranscriptionAdapterRoundTrip(t *testing.T) {
 		writeStreamingASRServerFrame(t, conn, streamingASRFrame{
 			MessageType:   streamingASRMessageTypeFullServer,
 			Flags:         streamingASRFlagSequenceLast,
-			Sequence:      int32Ptr(-1),
+			Sequence:      new(int32(-1)),
 			Serialization: streamingASRSerializationJSON,
 			Compression:   streamingASRCompressionGzip,
 			Payload: mustGzipJSON(t, sttResponse{
@@ -122,8 +122,8 @@ func TestStreamingTranscriptionAdapterRoundTrip(t *testing.T) {
 		Model:            "bytedance/doubao-streaming-asr-2.0",
 		InputAudioFormat: modality.AudioFormatPCM16,
 		SampleRateHz:     16000,
-		InterimResults:   boolPtr(true),
-		ReturnUtterances: boolPtr(true),
+		InterimResults:   new(true),
+		ReturnUtterances: new(true),
 	})
 	if err != nil {
 		t.Fatalf("ConnectStreamingTranscription() error = %v", err)
@@ -152,7 +152,7 @@ func TestStreamingTranscriptionAdapterRoundTrip(t *testing.T) {
 		t.Fatalf("unexpected transcript delta %#v", events[modality.StreamingTranscriptionServerEventTranscriptDelta])
 	}
 	segment := events[modality.StreamingTranscriptionServerEventTranscriptSegment].Segment
-	if segment == nil || segment.Text != "Hello, ByteDance" || !segment.Final {
+	if segment == nil || segment.Text != "Hello, ByteDance" {
 		t.Fatalf("unexpected transcript segment %#v", events[modality.StreamingTranscriptionServerEventTranscriptSegment])
 	}
 	completed := events[modality.StreamingTranscriptionServerEventTranscriptCompleted]
@@ -161,6 +161,20 @@ func TestStreamingTranscriptionAdapterRoundTrip(t *testing.T) {
 	}
 	if len(completed.Transcript.Segments) != 1 || completed.Transcript.Segments[0].Text != "Hello, ByteDance" {
 		t.Fatalf("unexpected completed segments %#v", completed.Transcript.Segments)
+	}
+}
+
+func TestGunzipBytesRejectsDecompressionBomb(t *testing.T) {
+	var compressed bytes.Buffer
+	writer := gzip.NewWriter(&compressed)
+	if _, err := writer.Write(bytes.Repeat([]byte{0}, int(maxProviderWebSocketMessageBytes)+1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gunzipBytes(compressed.Bytes()); err == nil || !strings.Contains(err.Error(), "after decompression") {
+		t.Fatalf("gunzipBytes() error = %v, want decompressed-size rejection", err)
 	}
 }
 
@@ -229,12 +243,4 @@ func collectStreamingEventsUntilCompleted(t *testing.T, events <-chan modality.S
 			}
 		}
 	}
-}
-
-func int32Ptr(value int32) *int32 {
-	return &value
-}
-
-func boolPtr(value bool) *bool {
-	return &value
 }

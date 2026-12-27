@@ -56,8 +56,11 @@ an individual is officially representing the community in public spaces.
 ## Enforcement
 
 Instances of abusive, harassing, or otherwise unacceptable behavior may be
-reported to the community leaders responsible for enforcement through the
-repository's private reporting channels. All complaints will be reviewed and
+reported privately through the repository's
+[security advisory form](https://github.com/JiaCheng2004/Polaris/security/advisories/new).
+Select the option to start a private vulnerability report and state that the
+report concerns community conduct; do not include sensitive personal details
+beyond what is necessary to investigate. All complaints will be reviewed and
 investigated promptly and fairly.
 
 All community leaders are obligated to respect the privacy and security of the
@@ -84,6 +87,9 @@ the consequences for any action they deem in violation of this Code of Conduct:
 
 ## Attribution
 
-This Code of Conduct is adapted from the [Contributor Covenant](https://www.contributor-covenant.org),
-version 2.1, available at
-https://www.contributor-covenant.org/version/2/1/code_of_conduct.html.
+This Code of Conduct is adapted from the
+[Contributor Covenant](https://www.contributor-covenant.org), version 2.1,
+copyright Contributor Covenant contributors and licensed under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Polaris changed the
+enforcement contact and formatting. The original is available at
+https://www.contributor-covenant.org/version/2/1/code_of_conduct/.

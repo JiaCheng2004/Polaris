@@ -1,152 +1,158 @@
 package semcache
 
 import (
-	"math"
+	"crypto/sha256"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
-// nsIndex is one namespace's flat cosine index. Vectors are stored in a single
-// contiguous row-major matrix for cache locality; the mutex closes the
-// read-modify-write race the old token index had.
-type nsIndex struct {
-	mu        sync.Mutex
-	dim       int
-	vectors   []float32 // row-major, len = count*dim, each row L2-normalized
-	storeKeys []string
-	expires   []time.Time
-	seqs      []uint64
-	capacity  int
-	seqCtr    uint64
+const (
+	// maxEntries bounds the questions of all scopes together, unless more are
+	// configured for one. With vectors of 1536 dimensions they take about 30 MiB.
+	maxEntries = 5000
+	// sweepInterval is the time between two searches for expired questions.
+	sweepInterval = time.Minute
+	// rounding is what the similarity of a text to itself can lack to 1.
+	rounding = 1e-6
+)
+
+// entry is a question whose answer is stored.
+type entry struct {
+	question [sha256.Size]byte
+	vector   []float32 // of length 1
+	answer   string    // its key in the AnswerStore
+	expires  time.Time
+	used     atomic.Uint64 // the larger, the more recent
 }
 
-func newNSIndex(capacity int) *nsIndex {
-	if capacity <= 0 {
-		capacity = 1000
-	}
-	return &nsIndex{capacity: capacity}
+// index holds the questions. A lookup compares with every question of its scope,
+// which is fast enough for the few thousand that the bounds allow.
+type index struct {
+	mu     sync.RWMutex
+	scopes map[Scope][]*entry // never empty lists
+	uses   atomic.Uint64
+	swept  time.Time
 }
 
-func (idx *nsIndex) size() int {
-	idx.mu.Lock()
-	defer idx.mu.Unlock()
-	return len(idx.storeKeys)
-}
-
-// add inserts (or refreshes) a normalized vector + storeKey, evicting the
-// least-recently-used entry when at capacity.
-func (idx *nsIndex) add(vector []float32, storeKey string, expires time.Time) {
-	idx.mu.Lock()
-	defer idx.mu.Unlock()
-	idx.seqCtr++
-	if idx.dim == 0 {
-		idx.dim = len(vector)
-	}
-	if len(vector) != idx.dim {
-		// Embedding dimension changed (fingerprint/model change mid-flight) —
-		// reset the index rather than mix dimensions.
-		idx.vectors = idx.vectors[:0]
-		idx.storeKeys = idx.storeKeys[:0]
-		idx.expires = idx.expires[:0]
-		idx.seqs = idx.seqs[:0]
-		idx.dim = len(vector)
-	}
-	d := idx.dim
-	for i, k := range idx.storeKeys {
-		if k == storeKey {
-			copy(idx.vectors[i*d:(i+1)*d], vector)
-			idx.expires[i] = expires
-			idx.seqs[i] = idx.seqCtr
-			return
-		}
-	}
-	if idx.capacity > 0 && len(idx.storeKeys) >= idx.capacity {
-		minIdx := 0
-		for i := range idx.seqs {
-			if idx.seqs[i] < idx.seqs[minIdx] {
-				minIdx = i
-			}
-		}
-		idx.removeAt(minIdx)
-	}
-	idx.vectors = append(idx.vectors, vector...)
-	idx.storeKeys = append(idx.storeKeys, storeKey)
-	idx.expires = append(idx.expires, expires)
-	idx.seqs = append(idx.seqs, idx.seqCtr)
-}
-
-// removeAt swap-removes row i (order-independent; recency lives in seqs).
-func (idx *nsIndex) removeAt(i int) {
-	last := len(idx.storeKeys) - 1
-	d := idx.dim
-	copy(idx.vectors[i*d:(i+1)*d], idx.vectors[last*d:(last+1)*d])
-	idx.vectors = idx.vectors[:last*d]
-	idx.storeKeys[i] = idx.storeKeys[last]
-	idx.storeKeys = idx.storeKeys[:last]
-	idx.expires[i] = idx.expires[last]
-	idx.expires = idx.expires[:last]
-	idx.seqs[i] = idx.seqs[last]
-	idx.seqs = idx.seqs[:last]
-}
-
-// best returns the storeKey with the highest cosine similarity ≥ threshold, or
-// "" if none. Expired entries are skipped; a hit is marked recently used.
-func (idx *nsIndex) best(query []float32, threshold float64, now time.Time) (string, float64) {
-	idx.mu.Lock()
-	defer idx.mu.Unlock()
-	if idx.dim == 0 || len(query) != idx.dim {
-		return "", 0
-	}
-	bestIdx, bestScore := -1, float32(threshold)
-	d := idx.dim
-	for i := 0; i < len(idx.storeKeys); i++ {
-		if e := idx.expires[i]; !e.IsZero() && now.After(e) {
+// best returns the answer to the most similar question, if its similarity is at
+// least threshold.
+func (x *index) best(scope Scope, question [sha256.Size]byte, vector []float32, threshold float64, now time.Time) (answer string, score float64) {
+	x.mu.RLock()
+	defer x.mu.RUnlock()
+	var found *entry
+	for _, e := range x.scopes[scope] {
+		if e.question != question || !now.Before(e.expires) || len(e.vector) != len(vector) {
 			continue
 		}
-		if s := dotF32(query, idx.vectors[i*d:(i+1)*d]); s >= bestScore {
-			bestScore, bestIdx = s, i
+		if s := float64(dot(e.vector, vector)); s >= threshold-rounding && (found == nil || s > score) {
+			found, score = e, s
 		}
 	}
-	if bestIdx < 0 {
+	if found == nil {
 		return "", 0
 	}
-	idx.seqCtr++
-	idx.seqs[bestIdx] = idx.seqCtr
-	return idx.storeKeys[bestIdx], float64(bestScore)
+	found.used.Store(x.uses.Add(1))
+	return found.answer, min(score, 1)
 }
 
-func normalize(v []float32) []float32 {
-	var sum float64
-	for _, x := range v {
-		sum += float64(x) * float64(x)
+// add stores a question, or replaces the one with the same answer. If there are
+// more than limit in the scope or more than total in all, the least recently used
+// ones go.
+func (x *index) add(scope Scope, e *entry, limit, total int, now time.Time) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if now.Sub(x.swept) >= sweepInterval {
+		x.removeWhere(func(_ Scope, old *entry) bool { return !now.Before(old.expires) })
+		x.swept = now
 	}
-	if sum == 0 {
-		return v
+	if x.scopes == nil {
+		x.scopes = map[Scope][]*entry{}
 	}
-	inv := float32(1 / math.Sqrt(sum))
-	out := make([]float32, len(v))
-	for i, x := range v {
-		out[i] = x * inv
+	e.used.Store(x.uses.Add(1))
+	entries := slices.DeleteFunc(x.scopes[scope], func(old *entry) bool { return old.answer == e.answer })
+	entries = append(entries, e)
+	for len(entries) > limit {
+		oldest := leastUsed(entries)
+		entries = slices.Delete(entries, oldest, oldest+1)
 	}
-	return out
+	x.scopes[scope] = entries
+	for x.size() > total {
+		x.evict()
+	}
 }
 
-// dotF32 is the cosine similarity of two L2-normalized vectors, 4-way unrolled
-// with float32 accumulation for a tight cache-local scan.
-func dotF32(a, b []float32) float32 {
+func (x *index) remove(scope Scope, answer string) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	x.removeWhere(func(s Scope, e *entry) bool { return s == scope && e.answer == answer })
+}
+
+func (x *index) purge(project, model string) int {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	return x.removeWhere(func(s Scope, _ *entry) bool {
+		return (project == "" || s.Project == project) && (model == "" || s.Model == model)
+	})
+}
+
+func (x *index) removeWhere(match func(Scope, *entry) bool) (removed int) {
+	for scope, entries := range x.scopes {
+		before := len(entries)
+		entries = slices.DeleteFunc(entries, func(e *entry) bool { return match(scope, e) })
+		removed += before - len(entries)
+		if len(entries) == 0 {
+			delete(x.scopes, scope)
+		} else {
+			x.scopes[scope] = entries
+		}
+	}
+	return removed
+}
+
+func (x *index) size() int {
+	total := 0
+	for _, entries := range x.scopes {
+		total += len(entries)
+	}
+	return total
+}
+
+// evict removes the least recently used question of all scopes.
+func (x *index) evict() {
+	var oldest *entry
+	for _, entries := range x.scopes {
+		if e := entries[leastUsed(entries)]; oldest == nil || e.used.Load() < oldest.used.Load() {
+			oldest = e
+		}
+	}
+	x.removeWhere(func(_ Scope, e *entry) bool { return e == oldest })
+}
+
+func leastUsed(entries []*entry) int {
+	least := 0
+	for i, e := range entries {
+		if e.used.Load() < entries[least].used.Load() {
+			least = i
+		}
+	}
+	return least
+}
+
+// dot returns the dot product of two vectors of the same length. Four sums at a
+// time are several times faster than one.
+func dot(a, b []float32) float32 {
 	var s0, s1, s2, s3 float32
-	n := len(a)
-	if len(b) < n {
-		n = len(b)
-	}
+	b = b[:len(a)]
 	i := 0
-	for ; i+4 <= n; i += 4 {
+	for ; i+4 <= len(a); i += 4 {
 		s0 += a[i] * b[i]
 		s1 += a[i+1] * b[i+1]
 		s2 += a[i+2] * b[i+2]
 		s3 += a[i+3] * b[i+3]
 	}
-	for ; i < n; i++ {
+	for ; i < len(a); i++ {
 		s0 += a[i] * b[i]
 	}
 	return s0 + s1 + s2 + s3

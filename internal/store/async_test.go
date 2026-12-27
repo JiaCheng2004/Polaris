@@ -1,200 +1,439 @@
 package store
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"errors"
-	"io"
+	"fmt"
 	"log/slog"
+	"maps"
+	"math"
+	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"github.com/JiaCheng2004/Polaris/internal/modality"
 )
 
-func discardLogger() *slog.Logger {
-	return slog.New(slog.NewTextHandler(io.Discard, nil))
+var errUnavailable = errors.New("database unavailable")
+
+// recorder is a store that keeps every call. The answer decides about each one.
+type recorder struct {
+	mu     sync.Mutex
+	calls  [][]RequestLog
+	stored map[string]RequestLog
+	answer func(ctx context.Context, call int, rows []RequestLog) error
 }
 
-// fakeRequestStore embeds the Store interface (nil) and implements only the one
-// method the async request logger calls.
-type fakeRequestStore struct {
-	Store
-	mu       sync.Mutex
-	calls    int
-	failNext int
-	batches  [][]RequestLog
-}
-
-func (f *fakeRequestStore) LogRequestBatch(_ context.Context, logs []RequestLog) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.calls++
-	if f.failNext > 0 {
-		f.failNext--
-		return errors.New("write failed")
+func (r *recorder) LogRequestBatch(ctx context.Context, rows []RequestLog) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls = append(r.calls, slices.Clone(rows))
+	if r.answer != nil {
+		if err := r.answer(ctx, len(r.calls), rows); err != nil {
+			return err
+		}
 	}
-	f.batches = append(f.batches, append([]RequestLog(nil), logs...))
+	if r.stored == nil {
+		r.stored = map[string]RequestLog{}
+	}
+	for _, row := range rows {
+		r.stored[row.ID] = row
+	}
 	return nil
 }
 
-func (f *fakeRequestStore) delivered() int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	total := 0
-	for _, b := range f.batches {
-		total += len(b)
+func (r *recorder) callSizes() (sizes []int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, call := range r.calls {
+		sizes = append(sizes, len(call))
 	}
-	return total
+	return sizes
 }
 
-func (f *fakeRequestStore) callCount() int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.calls
+type dropCounter struct {
+	mu   sync.Mutex
+	rows map[string]int
 }
 
-func TestAsyncRequestLoggerDrainsOnClose(t *testing.T) {
-	fake := &fakeRequestStore{}
-	// Long flush interval so the only flush is the Close drain (deterministic).
-	l := NewAsyncRequestLogger(fake, discardLogger(), NewLoggerConfig(100, time.Hour))
-	for i := 0; i < 5; i++ {
-		if !l.Log(RequestLog{RequestID: "r", Model: "m"}) {
-			t.Fatalf("Log(%d) returned false unexpectedly", i)
+func (d *dropCounter) IncUsageDropped(kind, reason string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.rows == nil {
+		d.rows = map[string]int{}
+	}
+	d.rows[kind+"/"+reason]++
+}
+
+func wantDropped(t *testing.T, dropped *dropCounter, want map[string]int) {
+	t.Helper()
+	dropped.mu.Lock()
+	defer dropped.mu.Unlock()
+	if !maps.Equal(dropped.rows, want) {
+		t.Fatalf("dropped rows = %v, want %v", dropped.rows, want)
+	}
+}
+
+func startLogger(writer RequestLogBatchWriter, bufferSize int) (*AsyncRequestLogger, *dropCounter) {
+	logger := NewAsyncRequestLogger(writer, slog.New(slog.DiscardHandler), NewLoggerConfig(bufferSize, time.Minute))
+	dropped := &dropCounter{}
+	logger.SetMetrics(dropped)
+	return logger, dropped
+}
+
+func logRows(t *testing.T, logger *AsyncRequestLogger, rows int) {
+	t.Helper()
+	for row := range rows {
+		if !logger.Log(RequestLog{RequestID: strconv.Itoa(row)}) {
+			t.Fatalf("row %d was not accepted", row)
 		}
 	}
-	if err := l.Close(context.Background()); err != nil {
-		t.Fatalf("Close() = %v", err)
-	}
-	if got := fake.delivered(); got != 5 {
-		t.Fatalf("delivered = %d, want 5", got)
+}
+
+func closeLogger(t *testing.T, logger *AsyncRequestLogger) {
+	t.Helper()
+	if err := logger.Close(t.Context()); err != nil {
+		t.Fatalf("Close() error = %v", err)
 	}
 }
 
-func TestAsyncRequestLoggerRetriesOnceThenSucceeds(t *testing.T) {
-	fake := &fakeRequestStore{failNext: 1}
-	l := NewAsyncRequestLogger(fake, discardLogger(), NewLoggerConfig(100, time.Hour))
-	l.Log(RequestLog{RequestID: "r"})
-	if err := l.Close(context.Background()); err != nil {
-		t.Fatalf("Close() = %v", err)
-	}
-	if got := fake.callCount(); got != 2 {
-		t.Fatalf("LogRequestBatch calls = %d, want 2 (initial + one retry)", got)
-	}
-	if fake.delivered() != 1 {
-		t.Fatal("entry should have been delivered on the retry")
-	}
-}
-
-func TestAsyncRequestLoggerDropsAfterRetryFailure(t *testing.T) {
-	fake := &fakeRequestStore{failNext: loggerMaxFlushAttempts} // all attempts fail
-	sink := &countingSink{}
-	l := NewAsyncRequestLogger(fake, discardLogger(), NewLoggerConfig(100, time.Hour))
-	l.SetMetrics(sink)
-	l.Log(RequestLog{RequestID: "r"})
-	if err := l.Close(context.Background()); err != nil {
-		t.Fatalf("Close must not hang or error when a batch is dropped: %v", err)
-	}
-	if got := fake.callCount(); got != loggerMaxFlushAttempts {
-		t.Fatalf("calls = %d, want %d (bounded retry)", got, loggerMaxFlushAttempts)
-	}
-	if fake.delivered() != 0 {
-		t.Fatal("entry should have been dropped after all retries failed")
-	}
-	// The drop is counted, never silent (R5).
-	if got := sink.count("request/write_failed"); got != 1 {
-		t.Fatalf("dropped-row metric = %d, want 1", got)
-	}
-}
-
-func TestAsyncRequestLoggerRecoversAfterTransientFailure(t *testing.T) {
-	// Fails twice, succeeds on the third attempt within one flush → delivered.
-	fake := &fakeRequestStore{failNext: 2}
-	l := NewAsyncRequestLogger(fake, discardLogger(), NewLoggerConfig(100, time.Hour))
-	l.Log(RequestLog{RequestID: "r"})
-	if err := l.Close(context.Background()); err != nil {
-		t.Fatalf("Close() = %v", err)
-	}
-	if fake.delivered() != 1 {
-		t.Fatal("entry should have been delivered after the retry succeeded")
-	}
-	if got := fake.callCount(); got != 3 {
-		t.Fatalf("calls = %d, want 3 (two failures then success)", got)
-	}
-}
-
-func TestAsyncRequestLoggerCloseHonorsContext(t *testing.T) {
-	l := NewAsyncRequestLogger(hangingStore{}, discardLogger(), NewLoggerConfig(100, time.Hour))
-	l.Log(RequestLog{RequestID: "r"})
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer cancel()
-	start := time.Now()
-	if err := l.Close(ctx); err == nil {
-		t.Fatal("Close should return ctx.Err() when the drain flush is stuck")
-	}
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
-		t.Fatalf("Close took %v, should honor the 50ms deadline (no hang)", elapsed)
-	}
-}
-
-// countingSink records dropped-row counts for assertions.
-type countingSink struct {
-	mu      sync.Mutex
-	dropped map[string]int
-}
-
-func (s *countingSink) IncUsageDropped(kind, reason string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.dropped == nil {
-		s.dropped = map[string]int{}
-	}
-	s.dropped[kind+"/"+reason]++
-}
-
-func (s *countingSink) count(k string) int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.dropped[k]
-}
-
-// hangingStore blocks each write until its context is cancelled, exercising the
-// bounded-flush / Close-honors-ctx path.
-type hangingStore struct {
-	Store
-}
-
-func (hangingStore) LogRequestBatch(ctx context.Context, _ []RequestLog) error {
-	<-ctx.Done()
-	return ctx.Err()
-}
-
-func TestAsyncRequestLoggerDropsWhenBufferFull(t *testing.T) {
-	// A store whose writes block until released keeps the run loop busy so the
-	// buffer fills and Log reports the drop.
-	release := make(chan struct{})
-	blocking := &blockingRequestStore{release: release}
-	l := NewAsyncRequestLogger(blocking, discardLogger(), NewLoggerConfig(1, time.Hour))
-
-	dropped := false
-	for i := 0; i < 500; i++ {
-		if !l.Log(RequestLog{RequestID: "r"}) {
-			dropped = true
-			break
+func TestAsyncLoggerWritesBatches(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		writer := &recorder{}
+		logger, dropped := startLogger(writer, 1000)
+		logRows(t, logger, 100)
+		synctest.Wait()
+		if sizes := writer.callSizes(); !slices.Equal(sizes, []int{100}) {
+			t.Fatalf("a full batch was written as %v", sizes)
 		}
-	}
-	close(release)
-	_ = l.Close(context.Background())
-	if !dropped {
-		t.Fatal("expected at least one Log to be dropped while the buffer was full")
+		logRows(t, logger, 3)
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		if sizes := writer.callSizes(); !slices.Equal(sizes, []int{100, 3}) {
+			t.Fatalf("writes after the interval = %v", sizes)
+		}
+		time.Sleep(time.Hour)
+		closeLogger(t, logger)
+		if sizes := writer.callSizes(); !slices.Equal(sizes, []int{100, 3}) {
+			t.Fatalf("writes without new rows = %v", sizes)
+		}
+		wantDropped(t, dropped, nil)
+	})
+}
+
+func TestAsyncLoggerWritesQueuedRowsOnClose(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		started, release := make(chan struct{}), make(chan struct{})
+		writer := &recorder{answer: func(_ context.Context, call int, _ []RequestLog) error {
+			if call == 1 {
+				close(started)
+				<-release
+			}
+			return nil
+		}}
+		logger, dropped := startLogger(writer, 1000)
+		logRows(t, logger, 100)
+		<-started
+		logRows(t, logger, 250)
+		closed := make(chan error)
+		go func() { closed <- logger.Close(context.Background()) }()
+		synctest.Wait()
+		if logger.Log(RequestLog{RequestID: "late"}) {
+			t.Fatal("a row was accepted after Close")
+		}
+		close(release)
+		if err := <-closed; err != nil {
+			t.Fatalf("Close() error = %v", err)
+		}
+		if sizes := writer.callSizes(); !slices.Equal(sizes, []int{100, 100, 100, 50}) || len(writer.stored) != 350 {
+			t.Fatalf("writes = %v with %d rows", sizes, len(writer.stored))
+		}
+		closeLogger(t, logger)
+		wantDropped(t, dropped, map[string]int{"request/closed": 1})
+	})
+}
+
+// The database may have stored the rows although the answer is an error. The
+// next attempt therefore has to carry the same IDs.
+func TestAsyncLoggerRepeatsTheSameRows(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		writer := &recorder{answer: func(_ context.Context, call int, _ []RequestLog) error {
+			if call < telemetryAttempts {
+				return errUnavailable
+			}
+			return nil
+		}}
+		logger, dropped := startLogger(writer, 10)
+		logRows(t, logger, 2)
+		closeLogger(t, logger)
+		if len(writer.calls) != telemetryAttempts || writer.calls[0][0].ID == "" {
+			t.Fatalf("calls = %+v", writer.calls)
+		}
+		for _, call := range writer.calls {
+			if !slices.Equal(call, writer.calls[0]) {
+				t.Fatalf("attempts differ: %+v and %+v", call, writer.calls[0])
+			}
+		}
+		wantDropped(t, dropped, nil)
+	})
+}
+
+func TestAsyncLoggerCountsRowsThatItGivesUp(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		writer := &recorder{answer: func(context.Context, int, []RequestLog) error { return errUnavailable }}
+		logger, dropped := startLogger(writer, 10)
+		logRows(t, logger, 4)
+		closeLogger(t, logger)
+		if sizes := writer.callSizes(); !slices.Equal(sizes, []int{4, 4, 4}) {
+			t.Fatalf("writes = %v", sizes)
+		}
+		wantDropped(t, dropped, map[string]int{"request/write_failed": 4})
+	})
+}
+
+func TestAsyncLoggerLosesOnlyRefusedRows(t *testing.T) {
+	for _, refused := range [][]string{{"0"}, {"17", "18", "99"}, {"50"}} {
+		t.Run(strings.Join(refused, ","), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				writer := &recorder{answer: func(_ context.Context, _ int, rows []RequestLog) error {
+					for _, row := range rows {
+						if slices.Contains(refused, row.RequestID) {
+							return fmt.Errorf("insert: %w", ErrRowRejected)
+						}
+					}
+					return nil
+				}}
+				logger, dropped := startLogger(writer, 1000)
+				logRows(t, logger, 100)
+				closeLogger(t, logger)
+				if len(writer.stored) != 100-len(refused) {
+					t.Fatalf("stored %d rows of 100, %d were refused", len(writer.stored), len(refused))
+				}
+				// Halving 100 rows takes at most seven steps for each refused row.
+				if limit := 1 + 14*len(refused); len(writer.calls) > limit {
+					t.Fatalf("%d writes, want at most %d", len(writer.calls), limit)
+				}
+				wantDropped(t, dropped, map[string]int{"request/write_failed": len(refused)})
+			})
+		})
 	}
 }
 
-type blockingRequestStore struct {
-	Store
-	release chan struct{}
-	once    sync.Once
+func TestAsyncLoggerDropsRowsWhenTheBufferIsFull(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		writer := &recorder{answer: func(context.Context, int, []RequestLog) error { <-release; return nil }}
+		logger, dropped := startLogger(writer, 1)
+		logRows(t, logger, 1)
+		synctest.Wait()
+		logRows(t, logger, 1)
+		if logger.Log(RequestLog{}) {
+			t.Fatal("a row was accepted into a full buffer")
+		}
+		close(release)
+		closeLogger(t, logger)
+		wantDropped(t, dropped, map[string]int{"request/buffer_full": 1})
+	})
 }
 
-func (b *blockingRequestStore) LogRequestBatch(_ context.Context, _ []RequestLog) error {
-	b.once.Do(func() { <-b.release })
+func TestAsyncLoggerCloseDoesNotWaitForADeadDatabase(t *testing.T) {
+	hang := func(ctx context.Context, _ int, _ []RequestLog) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	synctest.Test(t, func(t *testing.T) {
+		logger, dropped := startLogger(&recorder{answer: hang}, 1000)
+		// The first batch is being written when Close is called.
+		logRows(t, logger, 100)
+		synctest.Wait()
+		logRows(t, logger, 250)
+		began := time.Now()
+		if err := logger.Close(context.Background()); err != nil {
+			t.Fatalf("Close() error = %v", err)
+		}
+		if waited := time.Since(began); waited > telemetryCloseLimit {
+			t.Fatalf("Close() took %v", waited)
+		}
+		wantDropped(t, dropped, map[string]int{"request/write_failed": 350})
+	})
+	synctest.Test(t, func(t *testing.T) {
+		logger, _ := startLogger(&recorder{answer: hang}, 1000)
+		logRows(t, logger, 1)
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		if err := logger.Close(ctx); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Close() error = %v, want the end of the context", err)
+		}
+		synctest.Wait()
+	})
+}
+
+type auditRecorder struct {
+	events []AuditEvent
+	err    error
+}
+
+func (r *auditRecorder) LogAuditEventBatch(ctx context.Context, events []AuditEvent) error {
+	if err := cmp.Or(r.err, ctx.Err()); err != nil {
+		return err
+	}
+	r.events = append(r.events, events...)
 	return nil
+}
+
+func TestAsyncAuditLogger(t *testing.T) {
+	writer := &auditRecorder{}
+	var output bytes.Buffer
+	logger := NewAsyncAuditLogger(writer, slog.New(slog.NewTextHandler(&output, nil)), LoggerConfig{})
+	dropped := &dropCounter{}
+	logger.SetMetrics(dropped)
+	if !logger.Log(AuditEvent{Kind: "file.created", ResourceID: "a"}) {
+		t.Fatal("the event was not accepted")
+	}
+	if err := logger.Close(t.Context()); err != nil {
+		t.Fatalf("Close() error = %v", err)
+	}
+	if len(writer.events) != 1 || writer.events[0].ID == "" || writer.events[0].MetadataJSON != "{}" {
+		t.Fatalf("events = %+v", writer.events)
+	}
+	logger.Log(AuditEvent{})
+	wantDropped(t, dropped, map[string]int{"audit/closed": 1})
+	if output.Len() != 0 {
+		t.Fatalf("log output = %s", output.String())
+	}
+}
+
+func TestAsyncLoggerKeep(t *testing.T) {
+	writer := &auditRecorder{}
+	logger := NewAsyncAuditLogger(writer, slog.New(slog.DiscardHandler), LoggerConfig{FlushInterval: time.Hour})
+	dropped := &dropCounter{}
+	logger.SetMetrics(dropped)
+	logger.Keep(t.Context(), AuditEvent{Kind: "queued"})
+	if err := logger.Close(t.Context()); err != nil {
+		t.Fatalf("Close() error = %v", err)
+	}
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+	logger.Keep(gone, AuditEvent{Kind: "written at once"})
+	if len(writer.events) != 2 || writer.events[1].Kind != "written at once" || writer.events[1].ID == "" {
+		t.Fatalf("events = %+v", writer.events)
+	}
+	wantDropped(t, dropped, nil)
+	writer.err = errUnavailable
+	logger.Keep(t.Context(), AuditEvent{})
+	wantDropped(t, dropped, map[string]int{"audit/write_failed": 1})
+}
+
+func TestAsyncLoggerMayBeMissing(t *testing.T) {
+	logger := NewAsyncAuditLogger(nil, nil, LoggerConfig{})
+	if logger != nil {
+		t.Fatal("NewAsyncAuditLogger() returned a logger without a store")
+	}
+	logger.SetMetrics(&dropCounter{})
+	if logger.Log(AuditEvent{}) {
+		t.Fatal("a missing logger accepted an event")
+	}
+	logger.Keep(t.Context(), AuditEvent{})
+	if err := logger.Close(t.Context()); err != nil {
+		t.Fatalf("Close() error = %v", err)
+	}
+}
+
+func TestCleanText(t *testing.T) {
+	for _, test := range []struct {
+		value string
+		limit int
+		want  string
+	}{
+		{"", 3, ""},
+		{"abc", 3, "abc"},
+		{"abcd", 3, "abc"},
+		{"äöü", 3, "äöü"},
+		{"äöüß", 3, "äöü"},
+		{"a\x00b\xffc", 10, "ab\uFFFDc"},
+		{"\x00\x00", 1, ""},
+		{"abc", 0, ""},
+	} {
+		if got := CleanText(test.value, test.limit); got != test.want {
+			t.Errorf("CleanText(%q, %d) = %q, want %q", test.value, test.limit, got, test.want)
+		}
+	}
+}
+
+func TestPreparedRowsFitTheirTables(t *testing.T) {
+	long := strings.Repeat("ä\x00\xff", 5000)
+	cut := func(limit int) string { return strings.Repeat("ä\uFFFD", limit/2) }
+	at := time.Date(2026, 7, 1, 2, 0, 0, 123456789, time.FixedZone("", 7200))
+	stored := time.Date(2026, 7, 1, 0, 0, 0, 123456000, time.UTC)
+
+	entry := RequestLog{
+		ID: long, RequestID: long, KeyID: long, Model: long, Modality: modality.Modality(long), InterfaceFamily: long, TokenSource: long,
+		CacheStatus: long, FallbackModel: long, TraceID: long, Toolset: long, MCPBinding: long, CostSource: long, ErrorType: long,
+		ProviderLatencyMs: -1, TotalLatencyMs: math.MaxInt, InputTokens: 7, StatusCode: 1000, CostNanos: -1, CreatedAt: at,
+	}
+	PrepareRequestLog(&entry)
+	if want := (RequestLog{
+		ID: cut(128), RequestID: cut(256), KeyID: cut(128), Model: cut(512), Modality: modality.Modality(cut(64)), InterfaceFamily: cut(64), TokenSource: cut(64),
+		CacheStatus: cut(64), FallbackModel: cut(512), TraceID: cut(128), Toolset: cut(256), MCPBinding: cut(256), CostSource: cut(64), ErrorType: cut(256),
+		ProviderLatencyMs: 0, TotalLatencyMs: math.MaxInt32, InputTokens: 7, StatusCode: 599, CostNanos: 0, CreatedAt: stored,
+	}); entry != want {
+		t.Errorf("request log = %+v", entry)
+	}
+	event := AuditEvent{ID: long, RequestID: long, ActorKeyID: long, Kind: long, ResourceType: long, ResourceID: long, CreatedAt: at}
+	PrepareAuditEvent(&event)
+	if want := (AuditEvent{
+		ID: cut(128), RequestID: cut(256), ActorKeyID: cut(128), Kind: cut(128), ResourceType: cut(128), ResourceID: cut(256), MetadataJSON: "{}", CreatedAt: stored,
+	}); event != want {
+		t.Errorf("audit event = %+v", event)
+	}
+
+	// What a table requires gets a value.
+	entry, event = RequestLog{}, AuditEvent{}
+	PrepareRequestLog(&entry)
+	PrepareAuditEvent(&event)
+	if entry.ID == "" || time.Since(entry.CreatedAt) > time.Minute || event.ID == "" || time.Since(event.CreatedAt) > time.Minute {
+		t.Errorf("rows without an ID or a time: %+v, %+v", entry, event)
+	}
+	entry.ID, entry.CreatedAt, event.ID, event.CreatedAt = "", time.Time{}, "", time.Time{}
+	if want := (RequestLog{RequestID: "unknown", KeyID: "unknown", Model: "unknown", Modality: "unknown", StatusCode: 100}); entry != want {
+		t.Errorf("empty request log = %+v", entry)
+	}
+	if want := (AuditEvent{Kind: "unknown", ResourceType: "unknown", ResourceID: "unknown", MetadataJSON: "{}"}); event != want {
+		t.Errorf("empty audit event = %+v", event)
+	}
+}
+
+func TestAuditMetadataFitsItsColumn(t *testing.T) {
+	long := strings.Repeat("ä", 5000)
+	cut := strings.Repeat("ä", maxAuditMetadataText)
+	members := func(count, length int) string {
+		var all []string
+		for index := range count {
+			all = append(all, fmt.Sprintf(`"%02d":"%s"`, index, strings.Repeat("a", length)))
+		}
+		return "{" + strings.Join(all, ",") + "}"
+	}
+	for name, test := range map[string]struct{ metadata, want string }{
+		"none":                      {"", "{}"},
+		"empty":                     {"{}", "{}"},
+		"no JSON":                   {"{", cutAuditMetadata},
+		"null":                      {"null", cutAuditMetadata},
+		"no object":                 {`["a"]`, cutAuditMetadata},
+		"other values":              {`{"a": 12345678901234567890, "b": [true, null, 0.10]}`, `{"a":12345678901234567890,"b":[true,null,0.10]}`},
+		"NUL characters":            {`{"a\u0000b": "c\u0000", "d": [{"e": "\u0000"}]}`, `{"ab":"c","d":[{"e":""}]}`},
+		"one long text among some":  {`{"a": "` + long + `", "b": ["` + long + `"], "c": "kept"}`, `{"a":"` + cut + `","b":["` + cut + `"],"c":"kept"}`},
+		"as much as the column has": {members(8, 1014), members(8, 1014)},
+		"one byte more":             {members(8, 1015), cutAuditMetadata},
+	} {
+		got := fitMetadata(test.metadata)
+		if got != test.want {
+			t.Errorf("%s: %d bytes %.60s, want %d bytes %.60s", name, len(got), got, len(test.want), test.want)
+		}
+	}
 }

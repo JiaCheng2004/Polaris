@@ -1,7 +1,8 @@
-version: 2
+version: 3
 
 providers:
   replicate:
+    deployment_id: replicate-default
     credentials:
       api_key: ${REPLICATE_API_KEY}
     transport:
@@ -9,16 +10,6 @@ providers:
       timeout: 120s
       retry:
         max_attempts: 3
-        backoff: exponential
         initial_delay: 1s
     models:
-      use: [minimax/video-01, minimax/hailuo-02]
-      overrides:
-        minimax/video-01:
-          allowed_durations: [6]
-          resolutions: [720p]
-          cancelable: true
-        minimax/hailuo-02:
-          allowed_durations: [6, 10]
-          resolutions: [768p, 1080p]
-          cancelable: true
+      use: [google/veo-3.1, google/veo-3.1-fast, minimax/hailuo-02]

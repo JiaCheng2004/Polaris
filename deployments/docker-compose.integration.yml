@@ -1,0 +1,61 @@
+services:
+  postgres:
+    image: postgres:18.7-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
+    ports:
+      - "127.0.0.1:${POLARIS_INTEGRATION_POSTGRES_PORT:-55432}:5432"
+    environment:
+      POSTGRES_USER: polaris
+      POSTGRES_PASSWORD: polaris
+      POSTGRES_DB: polaris
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U polaris -d polaris"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  valkey:
+    image: valkey/valkey:9.2.2-alpine@sha256:63acba13b60aa26caba528dd1db935fc635607daf043cd49f76162187059784c
+    ports:
+      - "127.0.0.1:${POLARIS_INTEGRATION_VALKEY_PORT:-56379}:6379"
+    command: ["valkey-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  seaweedfs:
+    image: chrislusf/seaweedfs:4.58@sha256:f26673b1a6c7545d8b68f70513ebe07b71d2c5d1173357039e5b679bcb5ea168
+    ports:
+      - "127.0.0.1:${POLARIS_INTEGRATION_S3_PORT:-58333}:8333"
+    command: ["mini", "-dir=/data"]
+    environment:
+      AWS_ACCESS_KEY_ID: polaris-integration
+      AWS_SECRET_ACCESS_KEY: polaris-integration-secret-00000000
+      S3_BUCKET: polaris
+    healthcheck:
+      test: ["CMD-SHELL", "code=$$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:8333/ || true); test \"$$code\" = 200 -o \"$$code\" = 403"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+      start_period: 5s
+
+  s3-smoke:
+    image: amazon/aws-cli:2.44.2@sha256:8e55a5c3781f1955396e0192a05385a2f654796a17f77dee5180ea34a7dac315
+    entrypoint: ["/bin/sh", "-ec"]
+    environment:
+      AWS_ACCESS_KEY_ID: polaris-integration
+      AWS_SECRET_ACCESS_KEY: polaris-integration-secret-00000000
+      AWS_DEFAULT_REGION: us-east-1
+      AWS_EC2_METADATA_DISABLED: "true"
+    command:
+      - |
+        printf 'polaris-s3-integration\n' >/tmp/probe
+        aws --endpoint-url http://seaweedfs:8333 s3api head-bucket --bucket polaris
+        aws --endpoint-url http://seaweedfs:8333 s3 cp /tmp/probe s3://polaris/integration/probe
+        aws --endpoint-url http://seaweedfs:8333 s3 cp s3://polaris/integration/probe /tmp/result
+        test "$$(cat /tmp/result)" = polaris-s3-integration
+        aws --endpoint-url http://seaweedfs:8333 s3 rm s3://polaris/integration/probe
+    depends_on:
+      seaweedfs:
+        condition: service_healthy

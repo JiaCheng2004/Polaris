@@ -2,9 +2,8 @@ package gateway
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
-	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,10 +12,9 @@ import (
 
 	"github.com/JiaCheng2004/Polaris/internal/config"
 	"github.com/JiaCheng2004/Polaris/internal/gateway/middleware"
-	"github.com/JiaCheng2004/Polaris/internal/provider"
 	"github.com/JiaCheng2004/Polaris/internal/store"
-	"github.com/JiaCheng2004/Polaris/internal/store/cache"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/propagation"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
@@ -31,7 +29,7 @@ func TestTracingRecordsProviderAndCacheSpans(t *testing.T) {
 			_, _ = w.Write([]byte(fixedEmbeddingResponse))
 			return
 		}
-		_, _ = w.Write([]byte(`{"id":"chatcmpl-1","object":"chat.completion","created":1744329600,"model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}`))
+		_, _ = w.Write([]byte(`{"id":"chatcmpl-1","object":"chat.completion","created":1744329600,"model":"gpt-6.2-sol","choices":[{"index":0,"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}`))
 	}))
 	defer upstream.Close()
 
@@ -49,24 +47,10 @@ func TestTracingRecordsProviderAndCacheSpans(t *testing.T) {
 	cfg.Cache.ResponseCache.MaxEntriesPerModel = 10
 	enableSemanticCacheForTest(cfg)
 
-	sqliteStore := testSQLiteStore(t)
-	registry, _, err := provider.New(cfg)
-	if err != nil {
-		t.Fatalf("provider.New() error = %v", err)
-	}
-	engine, err := NewEngine(Dependencies{
-		Config:   cfg,
-		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
-		Store:    sqliteStore,
-		Cache:    cache.NewMemory(),
-		Registry: registry,
-	})
-	if err != nil {
-		t.Fatalf("NewEngine() error = %v", err)
-	}
+	engine := newGateway(t, Dependencies{Config: cfg})
 
-	for i := 0; i < 2; i++ {
-		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"openai/gpt-4o","messages":[{"role":"user","content":"Hello"}]}`))
+	for i := range 2 {
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"openai/gpt-6.2-sol","temperature":0,"messages":[{"role":"user","content":"Hello"}]}`))
 		req.Header.Set("Authorization", "Bearer secret")
 		req.Header.Set("Content-Type", "application/json")
 		res := httptest.NewRecorder()
@@ -83,15 +67,15 @@ func TestTracingRecordsProviderAndCacheSpans(t *testing.T) {
 		t.Fatalf("expected provider.http span with openai provider, got %#v", spanSummaries(spans))
 	}
 	if !hasSpanWithAttributes(spans, "cache.lookup", map[string]string{
-		"polaris.cache_status": "hit",
+		"polaris.cache_status": "hit-semantic",
 		"polaris.cache_kind":   "semantic",
 	}) {
 		t.Fatalf("expected cache.lookup hit span for semantic cache, got %#v", spanSummaries(spans))
 	}
-	if !hasSpanWithAttributes(spans, "policy.resolve_chat_target", map[string]string{
-		"polaris.model": "openai/gpt-4o",
+	if !hasSpanWithAttributes(spans, "policy.resolve_model", map[string]string{
+		"polaris.model": "openai/gpt-6.2-sol",
 	}) {
-		t.Fatalf("expected policy.resolve_chat_target span for resolved model, got %#v", spanSummaries(spans))
+		t.Fatalf("expected policy.resolve_model span for resolved model, got %#v", spanSummaries(spans))
 	}
 }
 
@@ -137,20 +121,10 @@ func TestTracingRecordsMCPLocalToolsetSpans(t *testing.T) {
 		t.Fatalf("CreateMCPBinding() error = %v", err)
 	}
 
-	registry, _, err := provider.New(cfg)
-	if err != nil {
-		t.Fatalf("provider.New() error = %v", err)
-	}
-	engine, err := NewEngine(Dependencies{
-		Config:   cfg,
-		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
-		Store:    sqliteStore,
-		Cache:    cache.NewMemory(),
-		Registry: registry,
+	engine := newGateway(t, Dependencies{
+		Config:      cfg,
+		Persistence: NewEvaluationPersistence(sqliteStore),
 	})
-	if err != nil {
-		t.Fatalf("NewEngine() error = %v", err)
-	}
 
 	req := httptest.NewRequest(http.MethodPost, "/mcp/binding-local", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"math.add","arguments":{"a":2,"b":3}}}`))
 	req.Header.Set("Content-Type", "application/json")
@@ -179,6 +153,52 @@ func TestTracingRecordsMCPLocalToolsetSpans(t *testing.T) {
 		"polaris.tool_name": "math.add",
 	}) {
 		t.Fatalf("expected tool.execute span, got %#v", spanSummaries(spans))
+	}
+}
+
+// Among several servers behind the aggregate, a trace has to show which one was slow.
+func TestTracingFollowsTheAggregateToItsServers(t *testing.T) {
+	recorder, shutdown := installSpanRecorder(t)
+	defer shutdown()
+	propagator := otel.GetTextMapPropagator()
+	otel.SetTextMapPropagator(propagation.TraceContext{})
+	defer otel.SetTextMapPropagator(propagator)
+
+	parents := make(chan string, 2)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		parents <- r.Header.Get("Traceparent")
+		var request struct{ ID json.RawMessage }
+		_ = json.NewDecoder(r.Body).Decode(&request)
+		_, _ = fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"tools":[],"content":[]}}`, request.ID)
+	}))
+	defer upstream.Close()
+	cfg := testConfig(t)
+	cfg.Auth.Mode = config.AuthModeNone
+	cfg.MCP.Enabled = true
+	sqliteStore := testSQLiteStore(t)
+	if err := sqliteStore.CreateMCPBinding(t.Context(), store.MCPBinding{
+		ID: "tickets", Name: "tickets", Kind: store.MCPBindingKindUpstreamProxy, UpstreamURL: upstream.URL, Enabled: true, CreatedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	engine := newGateway(t, Dependencies{Config: cfg, Persistence: NewEvaluationPersistence(sqliteStore)})
+	for _, method := range []string{"tools/list", "tools/call"} {
+		request := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"`+method+`","params":{"name":"tickets_find"}}`))
+		request.Header.Set("Content-Type", "application/json")
+		response := httptest.NewRecorder()
+		engine.ServeHTTP(response, request)
+		if response.Code != http.StatusOK || strings.Contains(response.Body.String(), `"error"`) {
+			t.Fatalf("%s: %d %s", method, response.Code, response.Body)
+		}
+		parent, found := <-parents, false
+		for _, span := range recorder.Ended() {
+			own := span.SpanContext()
+			found = found || span.Name() == "mcp.source" && spanHasAttributes(span, map[string]string{"polaris.mcp_binding_id": "tickets"}) &&
+				parent == fmt.Sprintf("00-%s-%s-01", own.TraceID(), own.SpanID())
+		}
+		if !found {
+			t.Errorf("%s: the server got the parent %q, which is none of %v", method, parent, spanSummaries(recorder.Ended()))
+		}
 	}
 }
 

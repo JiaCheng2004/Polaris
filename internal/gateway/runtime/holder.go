@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"sync"
 	"sync/atomic"
 
 	"github.com/JiaCheng2004/Polaris/internal/config"
@@ -8,32 +9,33 @@ import (
 	"github.com/JiaCheng2004/Polaris/internal/provider"
 )
 
+// Snapshot is one configuration and what was built from it. A reload replaces the
+// snapshot as a whole, so a request that keeps to its own sees no change.
 type Snapshot struct {
-	Config     *config.Config
+	Config     *config.Config // never nil
 	Registry   *provider.Registry
 	Pricing    pricing.Estimator
-	StaticKeys map[string]config.StaticKeyConfig
+	StaticKeys map[string]config.StaticKeyConfig // by hash
 }
 
+// Holder has the snapshot that new requests get.
 type Holder struct {
 	current atomic.Pointer[Snapshot]
-	pricing pricing.Estimator
+	mu      sync.Mutex // held while a snapshot is replaced
 }
 
+// NewHolder starts with the prices that are part of the program.
 func NewHolder(cfg *config.Config, registry *provider.Registry) *Holder {
-	return NewHolderWithPricing(cfg, registry, pricing.DefaultEstimator())
+	return NewHolderWithPricing(cfg, registry, pricing.Default())
 }
 
-func NewHolderWithPricing(cfg *config.Config, registry *provider.Registry, estimator pricing.Estimator) *Holder {
+func NewHolderWithPricing(cfg *config.Config, registry *provider.Registry, prices pricing.Estimator) *Holder {
 	holder := &Holder{}
-	if estimator == nil {
-		estimator = pricing.DefaultEstimator()
-	}
-	holder.pricing = estimator
-	holder.Swap(cfg, registry)
+	holder.SwapWithPricing(cfg, registry, prices)
 	return holder
 }
 
+// Current returns nil if h is nil.
 func (h *Holder) Current() *Snapshot {
 	if h == nil {
 		return nil
@@ -41,37 +43,31 @@ func (h *Holder) Current() *Snapshot {
 	return h.current.Load()
 }
 
-func (h *Holder) PricingHolder() *pricing.Holder {
-	if h == nil {
-		return nil
-	}
-	holder, _ := h.pricing.(*pricing.Holder)
-	return holder
+// Swap replaces the configuration and keeps the prices.
+func (h *Holder) Swap(cfg *config.Config, registry *provider.Registry) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.current.Store(newSnapshot(cfg, registry, h.current.Load().Pricing))
 }
 
-func (h *Holder) Swap(cfg *config.Config, registry *provider.Registry) *Snapshot {
-	if h == nil {
-		return nil
-	}
-
-	snapshot := &Snapshot{
-		Config:     cfg,
-		Registry:   registry,
-		Pricing:    h.pricing,
-		StaticKeys: compileStaticKeys(cfg),
-	}
-	h.current.Store(snapshot)
-	return snapshot
+func (h *Holder) SwapWithPricing(cfg *config.Config, registry *provider.Registry, prices pricing.Estimator) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.current.Store(newSnapshot(cfg, registry, prices))
 }
 
-func compileStaticKeys(cfg *config.Config) map[string]config.StaticKeyConfig {
-	if cfg == nil {
-		return nil
-	}
+// SwapPricing replaces the prices and keeps the configuration.
+func (h *Holder) SwapPricing(prices pricing.Estimator) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	current := h.current.Load()
+	h.current.Store(newSnapshot(current.Config, current.Registry, prices))
+}
 
-	compiled := make(map[string]config.StaticKeyConfig, len(cfg.Auth.StaticKeys))
+func newSnapshot(cfg *config.Config, registry *provider.Registry, prices pricing.Estimator) *Snapshot {
+	keys := make(map[string]config.StaticKeyConfig, len(cfg.Auth.StaticKeys))
 	for _, key := range cfg.Auth.StaticKeys {
-		compiled[key.KeyHash] = key
+		keys[key.KeyHash] = key
 	}
-	return compiled
+	return &Snapshot{Config: cfg, Registry: registry, Pricing: prices, StaticKeys: keys}
 }

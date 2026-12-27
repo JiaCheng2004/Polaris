@@ -9,1314 +9,371 @@ import (
 
 	"github.com/JiaCheng2004/Polaris/internal/config"
 	"github.com/JiaCheng2004/Polaris/internal/modality"
+	"github.com/JiaCheng2004/Polaris/internal/provider/catalog"
 )
 
-func TestRegistryBuildsAvailableModelsAndAliases(t *testing.T) {
-	cfg := &config.Config{
-		Providers: map[string]config.ProviderConfig{
-			"openai": {
-				APIKey:  "sk-openai",
-				BaseURL: "https://api.openai.com/v1",
-				Timeout: time.Minute,
-				Models: map[string]config.ModelConfig{
-					"gpt-4o": {
-						Modality:     modality.ModalityChat,
-						Capabilities: []modality.Capability{modality.CapabilityStreaming},
-					},
-				},
-			},
-			"anthropic": {
-				BaseURL: "https://api.anthropic.com",
-				Timeout: time.Minute,
-				Models: map[string]config.ModelConfig{
-					"claude-sonnet-4-6": {
-						Modality: modality.ModalityChat,
-					},
-				},
-			},
-		},
-		Routing: config.RoutingConfig{
-			Aliases: map[string]string{
-				"default-chat": "openai/gpt-4o",
-				"premium-chat": "anthropic/claude-sonnet-4-6",
-			},
-		},
+func TestNewServesTheModelsOfEveryProvider(t *testing.T) {
+	bedrock := config.ProviderConfig{AccessKeyID: "AKIAEXAMPLE", AccessKeySecret: "secret", Location: "us-east-1"}
+	byteDance := config.ProviderConfig{
+		APIKey: "ark", SpeechAPIKey: "speech", AppID: "app", SpeechAccessToken: "token",
 	}
+	pipeline := config.AudioPipelineConfig{ChatModel: "gpt-6-luna", STTModel: "whisper-1", TTSModel: "speech-model"}
+	dialog := config.AudioRealtimeConfig{Transport: "bytedance_dialog", Auth: "access_token", Model: "1.2.1.1"}
+	apiKey := config.ProviderConfig{APIKey: "key"}
 
-	registry, warnings, err := New(cfg)
-	if err != nil {
-		t.Fatalf("New() error = %v", err)
-	}
-	if registry.Count() != 1 {
-		t.Fatalf("expected 1 available model, got %d", registry.Count())
-	}
+	chat := func(r *Registry, id string) error { _, err := r.GetChatAdapter(id); return err }
+	embed := func(r *Registry, id string) error { _, err := r.GetEmbedAdapter(id); return err }
+	image := func(r *Registry, id string) error { _, err := r.GetImageAdapter(id); return err }
+	video := func(r *Registry, id string) error { _, err := r.GetVideoAdapter(id); return err }
+	voice := func(r *Registry, id string) error { _, err := r.GetVoiceAdapter(id); return err }
+	live := func(r *Registry, id string) error { _, err := r.GetStreamingTranscriptionAdapter(id); return err }
+	audio := func(r *Registry, id string) error { _, err := r.GetAudioAdapter(id); return err }
+	accessors := []func(*Registry, string) error{chat, embed, image, video, voice, live, audio}
 
-	model, err := registry.ResolveModel("default-chat")
-	if err != nil {
-		t.Fatalf("ResolveModel(alias) error = %v", err)
-	}
-	if model.ID != "openai/gpt-4o" {
-		t.Fatalf("expected alias to resolve to openai/gpt-4o, got %s", model.ID)
-	}
-
-	if len(warnings) != 2 {
-		t.Fatalf("expected 2 warnings, got %d (%v)", len(warnings), warnings)
-	}
-	if !strings.Contains(strings.Join(warnings, " "), "anthropic") {
-		t.Fatalf("expected anthropic warning, got %v", warnings)
-	}
-}
-
-func TestRegistryRegistersPhase2BProviders(t *testing.T) {
-	cfg := &config.Config{
-		Providers: map[string]config.ProviderConfig{
-			"deepseek": {
-				APIKey:  "sk-deepseek",
-				BaseURL: "https://api.deepseek.com/v1",
-				Timeout: time.Minute,
-				Models: map[string]config.ModelConfig{
-					"deepseek-chat": {
-						Modality:     modality.ModalityChat,
-						Capabilities: []modality.Capability{modality.CapabilityStreaming},
-					},
-				},
-			},
-			"xai": {
-				APIKey:  "sk-xai",
-				BaseURL: "https://api.x.ai/v1",
-				Timeout: time.Minute,
-				Models: map[string]config.ModelConfig{
-					"grok-3": {
-						Modality:     modality.ModalityChat,
-						Capabilities: []modality.Capability{modality.CapabilityStreaming},
-					},
-				},
-			},
-			"ollama": {
-				BaseURL: "http://localhost:11434",
-				Timeout: 5 * time.Minute,
-				Models: map[string]config.ModelConfig{
-					"llama3": {
-						Modality:     modality.ModalityChat,
-						Capabilities: []modality.Capability{modality.CapabilityStreaming},
-					},
-				},
-			},
-		},
-		Routing: config.RoutingConfig{
-			Aliases: map[string]string{
-				"budget-chat": "deepseek/deepseek-chat",
-				"local-chat":  "ollama/llama3",
-			},
-		},
-	}
-
-	registry, warnings, err := New(cfg)
-	if err != nil {
-		t.Fatalf("New() error = %v", err)
-	}
-	if len(warnings) != 0 {
-		t.Fatalf("expected no warnings, got %v", warnings)
-	}
-	if registry.Count() != 3 {
-		t.Fatalf("expected 3 models, got %d", registry.Count())
-	}
-	if _, _, err := registry.GetChatAdapter("deepseek/deepseek-chat"); err != nil {
-		t.Fatalf("GetChatAdapter(deepseek) error = %v", err)
-	}
-	if _, _, err := registry.GetChatAdapter("xai/grok-3"); err != nil {
-		t.Fatalf("GetChatAdapter(xai) error = %v", err)
-	}
-	if _, _, err := registry.GetChatAdapter("local-chat"); err != nil {
-		t.Fatalf("GetChatAdapter(ollama alias) error = %v", err)
-	}
-}
-
-func TestRegistryRegistersPhaseAProviderFamilies(t *testing.T) {
-	cfg := &config.Config{
-		Providers: map[string]config.ProviderConfig{
-			"openrouter": {
-				APIKey: "sk-openrouter",
-				Models: map[string]config.ModelConfig{
-					"openai/gpt-5.4-mini": {
-						Modality:     modality.ModalityChat,
-						Capabilities: []modality.Capability{modality.CapabilityStreaming, modality.CapabilityFunctionCalling},
-					},
-				},
-			},
-			"together": {
-				APIKey: "sk-together",
-				Models: map[string]config.ModelConfig{
-					"meta-llama/Llama-3.3-70B-Instruct-Turbo": {
-						Modality:     modality.ModalityChat,
-						Capabilities: []modality.Capability{modality.CapabilityStreaming},
-					},
-				},
-			},
-			"groq": {
-				APIKey: "sk-groq",
-				Models: map[string]config.ModelConfig{
-					"llama-3.3-70b-versatile": {
-						Modality:     modality.ModalityChat,
-						Capabilities: []modality.Capability{modality.CapabilityStreaming},
-					},
-				},
-			},
-			"fireworks": {
-				APIKey: "sk-fireworks",
-				Models: map[string]config.ModelConfig{
-					"accounts/fireworks/models/llama-v3p1-8b-instruct": {
-						Modality:     modality.ModalityChat,
-						Capabilities: []modality.Capability{modality.CapabilityStreaming},
-					},
-				},
-			},
-			"mistral": {
-				APIKey: "sk-mistral",
-				Models: map[string]config.ModelConfig{
-					"mistral-medium-latest": {
-						Modality:     modality.ModalityChat,
-						Capabilities: []modality.Capability{modality.CapabilityStreaming, modality.CapabilityFunctionCalling},
-					},
-				},
-			},
-			"bedrock": {
-				AccessKeyID:     "AKIAEXAMPLE",
-				AccessKeySecret: "secret",
-				Location:        "us-east-1",
-				Models: map[string]config.ModelConfig{
-					"amazon.nova-2-lite-v1:0": {
-						Modality:     modality.ModalityChat,
-						Capabilities: []modality.Capability{modality.CapabilityStreaming, modality.CapabilityVision},
-					},
-				},
-			},
-			"nvidia": {
-				APIKey: "sk-nvidia",
-				Models: map[string]config.ModelConfig{
-					"nvidia/Llama-3_3-Nemotron-Super-49B-v1_5": {
-						Modality:     modality.ModalityChat,
-						Capabilities: []modality.Capability{modality.CapabilityStreaming, modality.CapabilityFunctionCalling},
-					},
-				},
-			},
-			"replicate": {
-				APIKey: "r8_test",
-				Models: map[string]config.ModelConfig{
-					"minimax/video-01": {
-						Modality:     modality.ModalityVideo,
-						Capabilities: []modality.Capability{modality.CapabilityTextToVideo, modality.CapabilityImageToVideo},
-					},
-				},
-			},
-		},
-	}
-
-	registry, warnings, err := New(cfg)
-	if err != nil {
-		t.Fatalf("New() error = %v", err)
-	}
-	if len(warnings) != 0 {
-		t.Fatalf("expected no warnings, got %v", warnings)
-	}
-
-	for _, modelID := range []string{
-		"openrouter/openai/gpt-5.4-mini",
-		"together/meta-llama/Llama-3.3-70B-Instruct-Turbo",
-		"groq/llama-3.3-70b-versatile",
-		"fireworks/accounts/fireworks/models/llama-v3p1-8b-instruct",
-		"mistral/mistral-medium-latest",
-		"bedrock/amazon.nova-2-lite-v1:0",
-		"nvidia/nvidia/Llama-3_3-Nemotron-Super-49B-v1_5",
+	for _, test := range []struct {
+		provider   string
+		connection config.ProviderConfig
+		model      string
+		settings   config.ModelConfig
+		serves     int // index into accessors
+	}{
+		{"anthropic", apiKey, "claude-sonnet-4-6", config.ModelConfig{Modality: modality.ModalityChat}, 0},
+		{"bedrock", bedrock, "global.amazon.nova-2-lite-v1:0", config.ModelConfig{Modality: modality.ModalityChat}, 0},
+		{"bedrock", bedrock, "amazon.titan-embed-text-v2:0", config.ModelConfig{Modality: modality.ModalityEmbed}, 1},
+		{"bytedance", byteDance, "doubao-pro-256k", config.ModelConfig{Modality: modality.ModalityChat}, 0},
+		{"bytedance", byteDance, "seedream-4.5", config.ModelConfig{Modality: modality.ModalityImage}, 2},
+		{"bytedance", byteDance, "seedance-2.0", config.ModelConfig{Modality: modality.ModalityVideo}, 3},
+		{"bytedance", byteDance, "doubao-tts-2.0", config.ModelConfig{Modality: modality.ModalityVoice, Capabilities: []modality.Capability{modality.CapabilityTTS}}, 4},
+		{"bytedance", byteDance, "doubao-asr-2.0", config.ModelConfig{Modality: modality.ModalityVoice, Capabilities: []modality.Capability{modality.CapabilitySTT}}, 4},
+		{"bytedance", byteDance, "doubao-streaming-asr-2.0", config.ModelConfig{Modality: modality.ModalityVoice, Capabilities: []modality.Capability{modality.CapabilityStreaming}}, 5},
+		{"bytedance", byteDance, "doubao-audio", config.ModelConfig{Modality: modality.ModalityAudio, RealtimeSession: dialog}, 6},
+		{"deepseek", apiKey, "deepseek-chat", config.ModelConfig{Modality: modality.ModalityChat}, 0},
+		{"fireworks", apiKey, "accounts/fireworks/models/glm-5p3-flash", config.ModelConfig{Modality: modality.ModalityChat}, 0},
+		{"google", apiKey, "gemini-4-neon", config.ModelConfig{Modality: modality.ModalityChat}, 0},
+		{"google", apiKey, "gemini-embedding-001", config.ModelConfig{Modality: modality.ModalityEmbed}, 1},
+		{"google", apiKey, "gemini-3-pro-image", config.ModelConfig{Modality: modality.ModalityImage}, 2},
+		{"google-vertex", config.ProviderConfig{ProjectID: "project", Location: "us-central1"}, "veo-3.1-generate-001", config.ModelConfig{Modality: modality.ModalityVideo}, 3},
+		{"groq", apiKey, "openai/gpt-oss-120b", config.ModelConfig{Modality: modality.ModalityChat}, 0},
+		{"mistral", apiKey, "mistral-small-2603", config.ModelConfig{Modality: modality.ModalityChat}, 0},
+		{"nvidia", apiKey, "nvidia/nemotron-3.5-super-vl-120b-a12b", config.ModelConfig{Modality: modality.ModalityChat}, 0},
+		{"nvidia", apiKey, "nvidia/nv-embedqa-e5-v5", config.ModelConfig{Modality: modality.ModalityEmbed}, 1},
+		{"ollama", config.ProviderConfig{}, "gemma4", config.ModelConfig{Modality: modality.ModalityChat}, 0},
+		{"openai", apiKey, "gpt-6.2-sol", config.ModelConfig{Modality: modality.ModalityChat}, 0},
+		{"openai", apiKey, "text-embedding-3-small", config.ModelConfig{Modality: modality.ModalityEmbed}, 1},
+		{"openai", apiKey, "gpt-image-2.6-flare", config.ModelConfig{Modality: modality.ModalityImage}, 2},
+		{"openai", apiKey, "speech-model", config.ModelConfig{Modality: modality.ModalityVoice}, 4},
+		{"openai", apiKey, "pipeline", config.ModelConfig{Modality: modality.ModalityAudio, AudioPipeline: pipeline}, 6},
+		{"openrouter", apiKey, "openai/gpt-6-luna", config.ModelConfig{Modality: modality.ModalityChat}, 0},
+		{"qwen", apiKey, "qwen-max", config.ModelConfig{Modality: modality.ModalityChat}, 0},
+		{"qwen", apiKey, "qwen-image-2.0", config.ModelConfig{Modality: modality.ModalityImage}, 2},
+		{"replicate", apiKey, "minimax/hailuo-02", config.ModelConfig{Modality: modality.ModalityVideo}, 3},
+		{"together", apiKey, "zai-org/GLM-5.3-Flash", config.ModelConfig{Modality: modality.ModalityChat}, 0},
+		{"xai", apiKey, "grok-4.7", config.ModelConfig{Modality: modality.ModalityChat}, 0},
 	} {
-		if _, _, err := registry.GetChatAdapter(modelID); err != nil {
-			t.Fatalf("GetChatAdapter(%s) error = %v", modelID, err)
-		}
-	}
-	if _, _, err := registry.GetVideoAdapter("replicate/minimax/video-01"); err != nil {
-		t.Fatalf("GetVideoAdapter(replicate/minimax/video-01) error = %v", err)
-	}
-}
-
-func TestRegistryAddsCatalogAliasesAndMetadata(t *testing.T) {
-	cfg := &config.Config{
-		Providers: map[string]config.ProviderConfig{
-			"bedrock": {
-				AccessKeyID:     "AKIAEXAMPLE",
-				AccessKeySecret: "secret",
-				Location:        "us-east-1",
-				Models: map[string]config.ModelConfig{
-					"amazon.nova-2-pro-preview-20251202-v1:0": {
-						Modality:     modality.ModalityChat,
-						Capabilities: []modality.Capability{modality.CapabilityStreaming},
-					},
-				},
-			},
-			"nvidia": {
-				APIKey: "sk-nvidia",
-				Models: map[string]config.ModelConfig{
-					"NVIDIA-Nemotron-Nano-9B-v2": {
-						Modality:     modality.ModalityChat,
-						Capabilities: []modality.Capability{modality.CapabilityStreaming},
-					},
-				},
-			},
-			"replicate": {
-				APIKey: "r8_test",
-				Models: map[string]config.ModelConfig{
-					"minimax/video-01": {
-						Modality:     modality.ModalityVideo,
-						Capabilities: []modality.Capability{modality.CapabilityTextToVideo, modality.CapabilityImageToVideo},
-					},
-				},
-			},
-		},
-	}
-
-	registry, warnings, err := New(cfg)
-	if err != nil {
-		t.Fatalf("New() error = %v", err)
-	}
-	if len(warnings) != 0 {
-		t.Fatalf("expected no warnings, got %v", warnings)
-	}
-
-	bedrockModel, err := registry.ResolveModel("Nova 2.0 Pro Preview")
-	if err != nil {
-		t.Fatalf("ResolveModel(Nova 2.0 Pro Preview) error = %v", err)
-	}
-	if bedrockModel.ID != "bedrock/amazon.nova-2-pro-preview-20251202-v1:0" {
-		t.Fatalf("bedrock resolved model = %s", bedrockModel.ID)
-	}
-
-	nvidiaModel, err := registry.ResolveModel("NVIDIA Nemotron Nano 9B V2")
-	if err != nil {
-		t.Fatalf("ResolveModel(NVIDIA Nemotron Nano 9B V2) error = %v", err)
-	}
-	if nvidiaModel.ID != "nvidia/nvidia/NVIDIA-Nemotron-Nano-9B-v2" {
-		t.Fatalf("nvidia resolved model = %s", nvidiaModel.ID)
-	}
-
-	replicateModel, err := registry.ResolveModel("Replicate MiniMax Video 01")
-	if err != nil {
-		t.Fatalf("ResolveModel(Replicate MiniMax Video 01) error = %v", err)
-	}
-	if replicateModel.ID != "replicate/minimax/video-01" {
-		t.Fatalf("replicate resolved model = %s", replicateModel.ID)
-	}
-
-	models := registry.ListModels(true)
-	for _, item := range models {
-		if item.ID == "Replicate MiniMax Video 01" {
-			if item.ResolvesTo != "replicate/minimax/video-01" {
-				t.Fatalf("replicate alias resolves_to = %q", item.ResolvesTo)
+		id := test.provider + "/" + test.model
+		t.Run(id, func(t *testing.T) {
+			settings := test.connection
+			settings.PricingTier, settings.PricingDeployment = "batch", "eu"
+			settings.Models = map[string]config.ModelConfig{test.model: test.settings}
+			registry, warnings := newRegistry(t, map[string]config.ProviderConfig{test.provider: settings}, config.RoutingConfig{})
+			if len(warnings) != 0 {
+				t.Fatalf("warnings = %q, want none", warnings)
 			}
-			return
-		}
-	}
-	t.Fatal("expected catalog aliases in ListModels(true)")
-}
-
-func TestRegistrySelectorsResolveByCapabilitiesAndProviderPriority(t *testing.T) {
-	cfg := &config.Config{
-		Providers: map[string]config.ProviderConfig{
-			"openai": {
-				APIKey: "sk-openai",
-				Models: map[string]config.ModelConfig{
-					"gpt-4o-mini": {
-						Modality:     modality.ModalityChat,
-						Capabilities: []modality.Capability{modality.CapabilityStreaming, modality.CapabilityFunctionCalling},
-					},
-				},
-			},
-			"deepseek": {
-				APIKey: "sk-deepseek",
-				Models: map[string]config.ModelConfig{
-					"deepseek-chat": {
-						Modality:     modality.ModalityChat,
-						Capabilities: []modality.Capability{modality.CapabilityStreaming},
-					},
-				},
-			},
-		},
-		Routing: config.RoutingConfig{
-			Selectors: map[string]config.RoutingSelector{
-				"tooling-chat": {
-					Modality:     modality.ModalityChat,
-					Capabilities: []modality.Capability{modality.CapabilityStreaming, modality.CapabilityFunctionCalling},
-					Providers:    []string{"deepseek", "openai"},
-				},
-			},
-		},
-	}
-
-	registry, warnings, err := New(cfg)
-	if err != nil {
-		t.Fatalf("New() error = %v", err)
-	}
-	if len(warnings) != 0 {
-		t.Fatalf("expected no warnings, got %v", warnings)
-	}
-
-	model, err := registry.RequireModel("tooling-chat", modality.ModalityChat, modality.CapabilityStreaming, modality.CapabilityFunctionCalling)
-	if err != nil {
-		t.Fatalf("RequireModel(selector) error = %v", err)
-	}
-	if model.ID != "openai/gpt-4o-mini" {
-		t.Fatalf("selector resolved to %q", model.ID)
-	}
-}
-
-func TestRegistryListModelsIncludesSelectors(t *testing.T) {
-	cfg := &config.Config{
-		Providers: map[string]config.ProviderConfig{
-			"openai": {
-				APIKey: "sk-openai",
-				Models: map[string]config.ModelConfig{
-					"gpt-4o-mini": {
-						Modality:     modality.ModalityChat,
-						Capabilities: []modality.Capability{modality.CapabilityStreaming, modality.CapabilityFunctionCalling},
-					},
-				},
-			},
-		},
-		Routing: config.RoutingConfig{
-			Selectors: map[string]config.RoutingSelector{
-				"reasoning-chat": {
-					Modality:     modality.ModalityChat,
-					Capabilities: []modality.Capability{modality.CapabilityStreaming},
-					Providers:    []string{"openai"},
-				},
-			},
-		},
-	}
-
-	registry, warnings, err := New(cfg)
-	if err != nil {
-		t.Fatalf("New() error = %v", err)
-	}
-	if len(warnings) != 0 {
-		t.Fatalf("expected no warnings, got %v", warnings)
-	}
-
-	models := registry.ListModels(true)
-	for _, item := range models {
-		if item.ID == "reasoning-chat" {
-			if item.ResolvesTo != "openai/gpt-4o-mini" {
-				t.Fatalf("selector resolves_to = %q", item.ResolvesTo)
+			for index, get := range accessors {
+				err := get(registry, id)
+				if index == test.serves && err != nil {
+					t.Errorf("accessor %d: %v", index, err)
+				}
+				if index != test.serves && !errors.Is(err, ErrAdapterMissing) {
+					t.Errorf("accessor %d: error = %v, want ErrAdapterMissing", index, err)
+				}
 			}
-			if item.Provider != "openai" {
-				t.Fatalf("selector provider = %q", item.Provider)
+			model := resolve(t, registry, id)
+			if model.Name != test.model || model.Provider != test.provider || model.ConnectionDeploymentID != EvaluationConnectionDeploymentID ||
+				model.PricingTier != "batch" || model.PricingDeployment != "eu" {
+				t.Errorf("model = %+v", model)
 			}
-			return
+		})
+	}
+}
+
+func TestNewReportsWhatItLeavesOut(t *testing.T) {
+	chat := map[string]config.ModelConfig{"m": {Modality: modality.ModalityChat, Capabilities: []modality.Capability{modality.CapabilityStreaming}}}
+	speech := func(capabilities ...modality.Capability) map[string]config.ModelConfig {
+		return map[string]config.ModelConfig{"m": {Modality: modality.ModalityVoice, Capabilities: capabilities}}
+	}
+	audio := func(session config.AudioRealtimeConfig) map[string]config.ModelConfig {
+		return map[string]config.ModelConfig{"m": {Modality: modality.ModalityAudio, RealtimeSession: session}}
+	}
+	openAI := map[string]config.ProviderConfig{"openai": {APIKey: "key", Models: chat}}
+
+	tests := map[string]struct {
+		providers map[string]config.ProviderConfig
+		routing   config.RoutingConfig
+		want      string
+	}{
+		"missing credentials": {
+			providers: map[string]config.ProviderConfig{"xai": {Models: chat}, "openai": {Models: chat}, "ollama": {Models: chat}},
+			want:      "providers without complete credentials are switched off: openai, xai",
+		},
+		"unknown provider": {
+			providers: map[string]config.ProviderConfig{"unheard-of": {APIKey: "key", Models: chat}},
+			want:      "provider unheard-of is configured but not supported by this runtime build",
+		},
+		"modality without an API": {
+			providers: map[string]config.ProviderConfig{"xai": {APIKey: "key", Models: map[string]config.ModelConfig{"m": {Modality: modality.ModalityEmbed}}}},
+			want:      "model xai/m is disabled because the provider has no API for modality embed",
+		},
+		"voice model without a voice capability": {
+			providers: map[string]config.ProviderConfig{"bytedance": {SpeechAPIKey: "speech", Models: speech()}},
+			want:      "model bytedance/m is disabled because the provider has no API for modality voice",
+		},
+		"OpenAI audio without a pipeline": {
+			providers: map[string]config.ProviderConfig{"openai": {APIKey: "key", Models: audio(config.AudioRealtimeConfig{})}},
+			want:      "model openai/m is disabled because a supported realtime_session transport or audio_pipeline.chat_model, stt_model, and tts_model are required",
+		},
+		"ByteDance chat": {
+			providers: map[string]config.ProviderConfig{"bytedance": {SpeechAPIKey: "speech", Models: chat}},
+			want:      "model bytedance/m is disabled because providers.bytedance.api_key is required for ByteDance models",
+		},
+		"ByteDance speech": {
+			providers: map[string]config.ProviderConfig{"bytedance": {APIKey: "ark", Models: speech(modality.CapabilityTTS)}},
+			want:      "model bytedance/m is disabled because providers.bytedance.speech_api_key is required for ByteDance speech",
+		},
+		"ByteDance streaming transcription": {
+			providers: map[string]config.ProviderConfig{"bytedance": {APIKey: "ark", AppID: "app", Models: speech(modality.CapabilityStreaming)}},
+			want:      "model bytedance/m is disabled because providers.bytedance.speech_access_token is required for ByteDance streaming transcription",
+		},
+		"ByteDance speech that also streams": {
+			providers: map[string]config.ProviderConfig{"bytedance": {SpeechAPIKey: "speech", Models: speech(modality.CapabilitySTT, modality.CapabilityStreaming)}},
+			want:      "model bytedance/m is disabled because providers.bytedance.app_id is required for ByteDance speech",
+		},
+		"ByteDance realtime audio": {
+			providers: map[string]config.ProviderConfig{"bytedance": {APIKey: "ark", Models: audio(config.AudioRealtimeConfig{Transport: "bytedance_dialog"})}},
+			want:      "model bytedance/m is disabled because providers.bytedance.app_id is required for ByteDance realtime audio sessions",
+		},
+		"ByteDance realtime audio with an API key": {
+			providers: map[string]config.ProviderConfig{"bytedance": {APIKey: "ark", Models: audio(config.AudioRealtimeConfig{Transport: "bytedance_dialog", Auth: "api_key"})}},
+			want:      "model bytedance/m is disabled because providers.bytedance.speech_api_key is required for ByteDance realtime audio sessions with realtime_session.auth=api_key",
+		},
+		"ByteDance cascaded audio": {
+			providers: map[string]config.ProviderConfig{"bytedance": {APIKey: "ark", SpeechAPIKey: "speech", Models: audio(config.AudioRealtimeConfig{})}},
+			want:      "model bytedance/m is disabled because providers.bytedance.app_id is required for ByteDance cascaded audio sessions",
+		},
+		"ByteDance audio without a pipeline": {
+			providers: map[string]config.ProviderConfig{"bytedance": {APIKey: "ark", AppID: "app", SpeechAPIKey: "speech", Models: audio(config.AudioRealtimeConfig{})}},
+			want:      "model bytedance/m is disabled because a valid audio_pipeline or realtime_session configuration is required",
+		},
+		"alias of an unavailable model": {
+			providers: openAI,
+			routing:   config.RoutingConfig{Aliases: map[string]string{"a": "openai/other"}},
+			want:      "alias a points to unavailable model openai/other",
+		},
+		"alias named like a model": {
+			providers: openAI,
+			routing:   config.RoutingConfig{Aliases: map[string]string{"openai/m": "openai/m"}},
+			want:      "alias openai/m conflicts with an existing model id and was skipped",
+		},
+		"selector that matches nothing": {
+			providers: openAI,
+			routing:   config.RoutingConfig{Selectors: map[string]config.RoutingSelector{"s": {Modality: modality.ModalityImage}}},
+			want:      "selector s did not match any enabled model and was skipped",
+		},
+		"selector named like an alias": {
+			providers: openAI,
+			routing: config.RoutingConfig{
+				Aliases:   map[string]string{"s": "openai/m"},
+				Selectors: map[string]config.RoutingSelector{"s": {Modality: modality.ModalityChat}},
+			},
+			want: "selector s conflicts with an existing alias or model id and was skipped",
+		},
+		"preference that is not available": {
+			providers: openAI,
+			routing: config.RoutingConfig{Selectors: map[string]config.RoutingSelector{
+				"s": {Modality: modality.ModalityChat, Prefer: []string{"openai/m", "openai/typo"}},
+			}},
+			want: "selector s prefers openai/typo, which is not available",
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			_, warnings := newRegistry(t, test.providers, test.routing)
+			if !slices.Equal(warnings, []string{test.want}) {
+				t.Fatalf("warnings = %q, want %q", warnings, test.want)
+			}
+		})
+	}
+}
+
+func TestNewRejectsSettingsItCannotHonor(t *testing.T) {
+	const later = "2099-01-01T00:00:00Z"
+	chat := map[string]config.ModelConfig{"m": {Modality: modality.ModalityChat}}
+	retained := func(authorities ...config.ProviderRuntimeAuthorityConfig) config.ProviderConfig {
+		return config.ProviderConfig{APIKey: "key", RuntimeAuthorities: authorities}
+	}
+	tests := map[string]struct {
+		provider string
+		settings config.ProviderConfig
+		want     string
+	}{
+		"cleanup for a provider without files": {
+			"xai", config.ProviderConfig{CleanupAuthorities: []config.ProviderCleanupAuthorityConfig{{DeploymentID: "old", APIKey: "old"}}},
+			"configure provider xai: cleanup authority old: adapter missing",
+		},
+		"cleanup without the files host": {
+			"qwen", config.ProviderConfig{APIKey: "key", CleanupAuthorities: []config.ProviderCleanupAuthorityConfig{{DeploymentID: "old", APIKey: "old"}}},
+			"configure provider qwen: cleanup authority old: adapter missing",
+		},
+		"cleanup for an unknown provider": {
+			"unheard-of", config.ProviderConfig{CleanupAuthorities: []config.ProviderCleanupAuthorityConfig{{DeploymentID: "old"}}},
+			"cleanup authority old: the provider is not supported",
+		},
+		"unreadable credentials": {
+			"google-vertex", config.ProviderConfig{ProjectID: "project", Location: "us-central1", CredentialsFile: "/does/not/exist"},
+			"configure provider google-vertex: credential source",
+		},
+		"retained until nobody knows when": {
+			"xai", retained(config.ProviderRuntimeAuthorityConfig{DeploymentID: "old", RetainUntil: "soon", APIKey: "old", Models: chat}),
+			"runtime authority old: invalid retain_until",
+		},
+		"retained without credentials": {
+			"xai", retained(config.ProviderRuntimeAuthorityConfig{DeploymentID: "old", RetainUntil: later, Models: chat}),
+			"runtime authority old: credentials are incomplete",
+		},
+		"retained model that cannot be served": {
+			"xai", retained(config.ProviderRuntimeAuthorityConfig{DeploymentID: "old", RetainUntil: later, APIKey: "old", Models: map[string]config.ModelConfig{"m": {Modality: modality.ModalityVideo}}}),
+			"runtime authority old: model xai/m cannot be continued because the provider has no API for modality video",
+		},
+		"retained twice": {
+			"xai", retained(
+				config.ProviderRuntimeAuthorityConfig{DeploymentID: "old", RetainUntil: later, APIKey: "old", Models: chat},
+				config.ProviderRuntimeAuthorityConfig{DeploymentID: "old", RetainUntil: later, APIKey: "older", Models: chat},
+			),
+			"runtime authority old: duplicate deployment id",
+		},
+		"retained with ambient credentials": {
+			"google-vertex", config.ProviderConfig{
+				ProjectID: "project", Location: "us-central1",
+				RuntimeAuthorities: []config.ProviderRuntimeAuthorityConfig{{DeploymentID: "old", RetainUntil: later, ProjectID: "old", Location: "us-central1"}},
+			},
+			"runtime authority old: an explicit credential source is required",
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			cfg := config.Default()
+			cfg.Providers = map[string]config.ProviderConfig{test.provider: test.settings}
+			if _, _, err := New(&cfg); err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("New() error = %v, want %q", err, test.want)
+			}
+		})
+	}
+}
+
+func TestEveryCatalogProviderHasAConnector(t *testing.T) {
+	models, err := catalog.Default()
+	if err != nil {
+		t.Fatal(err)
+	}
+	table := connectors()
+	for _, providerName := range models.Providers() {
+		if table[providerName] == nil {
+			t.Errorf("the catalog lists models of %s, which has no connector", providerName)
 		}
 	}
-	t.Fatal("expected selector alias in ListModels(true)")
 }
 
-func TestRegistryModelMetadataAndRoutingDefaults(t *testing.T) {
+func TestConfiguredNeedsNoCredentials(t *testing.T) {
 	cfg := &config.Config{
 		Providers: map[string]config.ProviderConfig{
-			"openai": {
-				APIKey: "sk-openai",
-				Models: map[string]config.ModelConfig{
-					"gpt-4o": {
-						Modality: modality.ModalityChat,
-						Capabilities: []modality.Capability{
-							modality.CapabilityStreaming,
-							modality.CapabilityFunctionCalling,
-							modality.CapabilityHostedToolWebSearch,
-						},
-					},
-					"gpt-image-2": {
-						Modality:     modality.ModalityImage,
-						Capabilities: []modality.Capability{modality.CapabilityGeneration, modality.CapabilityEditing},
-					},
-				},
-			},
-			"minimax": {
-				APIKey: "sk-minimax",
-				Models: map[string]config.ModelConfig{
-					"music-2.6": {
-						Modality:     modality.ModalityMusic,
-						Capabilities: []modality.Capability{modality.CapabilityMusicGeneration, modality.CapabilityLyricsGeneration},
-					},
-				},
-			},
+			"openai":     {Models: map[string]config.ModelConfig{"gpt-6.2-sol": {Modality: modality.ModalityChat}}},
+			"unheard-of": {Models: map[string]config.ModelConfig{"m": {Modality: modality.ModalityImage}}},
 		},
 		Routing: config.RoutingConfig{
-			Aliases: map[string]string{
-				"default-chat":  "openai/gpt-4o",
-				"default-image": "openai/gpt-image-2",
-				"default-music": "minimax/music-2.6",
-			},
+			Aliases:   map[string]string{"default-chat": "openai/gpt-6.2-sol", "typo": "openai/gpt-6.2-soll"},
+			Selectors: map[string]config.RoutingSelector{"pictures": {Modality: modality.ModalityImage}},
 		},
 	}
-
-	registry, warnings, err := New(cfg)
+	registry, warnings, err := Configured(cfg)
 	if err != nil {
-		t.Fatalf("New() error = %v", err)
+		t.Fatal(err)
 	}
-	if len(warnings) != 0 {
-		t.Fatalf("expected no warnings, got %v", warnings)
+	if want := []string{"alias typo points to unavailable model openai/gpt-6.2-soll"}; !slices.Equal(warnings, want) {
+		t.Errorf("warnings = %q, want %q", warnings, want)
 	}
+	if id := resolve(t, registry, "default-chat").ID; id != "openai/gpt-6.2-sol" {
+		t.Errorf("alias resolved to %s", id)
+	}
+	if id := resolve(t, registry, "pictures").ID; id != "unheard-of/m" {
+		t.Errorf("selector resolved to %s", id)
+	}
+	if _, err := registry.Resolve("typo", "", nil); !errors.Is(err, ErrUnknownAlias) {
+		t.Errorf("Resolve(typo) error = %v, want ErrUnknownAlias", err)
+	}
+	if _, err := registry.GetChatAdapter("openai/gpt-6.2-sol"); !errors.Is(err, ErrAdapterMissing) {
+		t.Errorf("GetChatAdapter() error = %v, want ErrAdapterMissing", err)
+	}
+}
 
-	models := registry.ListModels(false)
-	var chat Model
-	for _, model := range models {
-		if model.ID == "openai/gpt-4o" {
-			chat = model
-			break
+func TestSameConnections(t *testing.T) {
+	build := func(providers map[string]config.ProviderConfig) *Registry {
+		registry, _ := newRegistry(t, providers, config.RoutingConfig{})
+		return registry
+	}
+	retained := func(deploymentID string, until time.Time) config.ProviderRuntimeAuthorityConfig {
+		return config.ProviderRuntimeAuthorityConfig{DeploymentID: deploymentID, RetainUntil: until.UTC().Format(time.RFC3339), APIKey: "b"}
+	}
+	openai := func(deploymentID string, authorities ...config.ProviderRuntimeAuthorityConfig) map[string]config.ProviderConfig {
+		return map[string]config.ProviderConfig{"openai": {
+			DeploymentID: deploymentID, APIKey: "a", RuntimeAuthorities: authorities,
+			Models: map[string]config.ModelConfig{"gpt-6.2-sol": {Modality: modality.ModalityChat}, "gpt-5.5": {Modality: modality.ModalityChat}},
+		}}
+	}
+	future, past := time.Now().Add(time.Hour), time.Now().Add(-time.Hour)
+	base := build(openai("primary"))
+	if count := base.ProviderCount(); count != 1 {
+		t.Errorf("ProviderCount() = %d, want 1", count)
+	}
+	for name, test := range map[string]struct {
+		other *Registry
+		same  bool
+	}{
+		"the same":               {build(openai("primary")), true},
+		"another connection":     {build(openai("secondary")), false},
+		"a retained connection":  {build(openai("primary", retained("old", future))), false},
+		"an expired connection":  {build(openai("primary", retained("old", past))), true},
+		"no provider":            {build(nil), false},
+		"another provider":       {build(map[string]config.ProviderConfig{"qwen": {DeploymentID: "primary", APIKey: "a"}}), false},
+		"a provider without key": {build(map[string]config.ProviderConfig{"openai": openai("primary")["openai"], "xai": {DeploymentID: "x"}}), true},
+	} {
+		if base.SameConnections(test.other) != test.same || test.other.SameConnections(base) != test.same {
+			t.Errorf("%s: SameConnections() is not %t", name, test.same)
 		}
 	}
-	if chat.ID == "" {
-		t.Fatal("expected openai/gpt-4o model")
-	}
-	if !chat.CapabilityFlags.Chat || !chat.CapabilityFlags.Streaming || !chat.CapabilityFlags.ToolCalling {
-		t.Fatalf("unexpected chat capability flags %#v", chat.CapabilityFlags)
-	}
-	if !slices.Contains(chat.Aliases, "default-chat") {
-		t.Fatalf("expected default-chat alias in %#v", chat.Aliases)
-	}
-	if len(chat.HostedTools) != 1 || chat.HostedTools[0].Name != "web_search" || !chat.HostedTools[0].ResolvedServerSide {
-		t.Fatalf("unexpected hosted tools %#v", chat.HostedTools)
-	}
-	if !chat.Lifecycle.Enabled || chat.Lifecycle.Stability != "stable" {
-		t.Fatalf("unexpected lifecycle %#v", chat.Lifecycle)
-	}
-
-	routing := registry.RoutingMetadata()
-	if got := routing.Defaults["chat"].Model; got != "openai/gpt-4o" {
-		t.Fatalf("default chat model = %q", got)
-	}
-	if got := routing.Defaults["image_generation"].Model; got != "openai/gpt-image-2" {
-		t.Fatalf("default image model = %q", got)
-	}
-	if got := routing.Defaults["image_edit"].Model; got != "openai/gpt-image-2" {
-		t.Fatalf("default image edit model = %q", got)
-	}
-	if got := routing.Defaults["lyrics_generation"].Model; got != "minimax/music-2.6" {
-		t.Fatalf("default lyrics model = %q", got)
-	}
-	if len(routing.Aliases) != 3 {
-		t.Fatalf("expected configured aliases only, got %#v", routing.Aliases)
+	if !build(openai("primary", retained("old", future))).SameConnections(build(openai("primary", retained("old", future)))) ||
+		build(openai("primary", retained("old", future))).SameConnections(build(openai("primary", retained("older", future)))) {
+		t.Error("retained connections are not compared")
 	}
 }
 
-func TestRegistryResolvesModelFamiliesDeterministically(t *testing.T) {
-	cfg := &config.Config{
-		Providers: map[string]config.ProviderConfig{
-			"openai": {
-				APIKey: "sk-openai",
-				Models: map[string]config.ModelConfig{
-					"gpt-5.4-mini": {
-						Modality:     modality.ModalityChat,
-						Capabilities: []modality.Capability{modality.CapabilityStreaming, modality.CapabilityFunctionCalling},
-					},
-				},
-			},
-			"openrouter": {
-				APIKey: "sk-openrouter",
-				Models: map[string]config.ModelConfig{
-					"openai/gpt-5.4-mini": {
-						Modality:     modality.ModalityChat,
-						Capabilities: []modality.Capability{modality.CapabilityStreaming, modality.CapabilityFunctionCalling},
-					},
-				},
-			},
-		},
-	}
-
-	registry, warnings, err := New(cfg)
+// newRegistry builds a registry from the default configuration with the given
+// providers and routes.
+func newRegistry(t *testing.T, providers map[string]config.ProviderConfig, routing config.RoutingConfig) (*Registry, []string) {
+	t.Helper()
+	cfg := config.Default()
+	cfg.Providers, cfg.Routing = providers, routing
+	registry, warnings, err := New(&cfg)
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
-	if len(warnings) != 0 {
-		t.Fatalf("expected no warnings, got %v", warnings)
-	}
-
-	familyModel, err := registry.ResolveModel("gpt-5.4-mini")
-	if err != nil {
-		t.Fatalf("ResolveModel(family) error = %v", err)
-	}
-	if familyModel.ID != "openai/gpt-5.4-mini" {
-		t.Fatalf("family resolved to %q", familyModel.ID)
-	}
-
-	exactModel, err := registry.ResolveModel("openrouter/openai/gpt-5.4-mini")
-	if err != nil {
-		t.Fatalf("ResolveModel(exact provider variant) error = %v", err)
-	}
-	if exactModel.ID != "openrouter/openai/gpt-5.4-mini" {
-		t.Fatalf("exact provider model resolved to %q", exactModel.ID)
-	}
-
-	required, err := registry.RequireModel("gpt-5.4-mini", modality.ModalityChat, modality.CapabilityFunctionCalling)
-	if err != nil {
-		t.Fatalf("RequireModel(family) error = %v", err)
-	}
-	if required.ID != "openai/gpt-5.4-mini" {
-		t.Fatalf("required family resolved to %q", required.ID)
-	}
+	return registry, warnings
 }
 
-func TestRegistryListModelsIncludesFamilies(t *testing.T) {
-	cfg := &config.Config{
-		Providers: map[string]config.ProviderConfig{
-			"openai": {
-				APIKey: "sk-openai",
-				Models: map[string]config.ModelConfig{
-					"gpt-5.4-mini": {
-						Modality:     modality.ModalityChat,
-						Capabilities: []modality.Capability{modality.CapabilityStreaming, modality.CapabilityFunctionCalling},
-					},
-				},
-			},
-		},
-	}
-
-	registry, warnings, err := New(cfg)
+func resolve(t *testing.T, registry *Registry, name string) Model {
+	t.Helper()
+	resolution, err := registry.Resolve(name, "", nil)
 	if err != nil {
-		t.Fatalf("New() error = %v", err)
+		t.Fatalf("Resolve(%q) error = %v", name, err)
 	}
-	if len(warnings) != 0 {
-		t.Fatalf("expected no warnings, got %v", warnings)
-	}
-
-	models := registry.ListModels(true)
-	foundFamily := false
-	for _, item := range models {
-		if item.ID != "gpt-5.4-mini" {
-			continue
-		}
-		if item.Kind != "family" {
-			t.Fatalf("family kind = %q", item.Kind)
-		}
-		if item.ProviderVariant != "openai/gpt-5.4-mini" {
-			t.Fatalf("family provider_variant = %q", item.ProviderVariant)
-		}
-		if item.ResolvesTo != "openai/gpt-5.4-mini" {
-			t.Fatalf("family resolves_to = %q", item.ResolvesTo)
-		}
-		if item.FamilyDisplayName != "GPT-5.4 mini" {
-			t.Fatalf("family display name = %q", item.FamilyDisplayName)
-		}
-		foundFamily = true
-	}
-	if !foundFamily {
-		t.Fatal("expected family entry in ListModels(true)")
-	}
-}
-
-func TestRegistryRequireResolvedModelAppliesRequestRouting(t *testing.T) {
-	cfg := &config.Config{
-		Providers: map[string]config.ProviderConfig{
-			"openai": {
-				APIKey: "sk-openai",
-				Models: map[string]config.ModelConfig{
-					"gpt-5.4-mini": {
-						Modality:     modality.ModalityChat,
-						Capabilities: []modality.Capability{modality.CapabilityStreaming, modality.CapabilityFunctionCalling},
-					},
-				},
-			},
-			"openrouter": {
-				APIKey: "sk-openrouter",
-				Models: map[string]config.ModelConfig{
-					"openai/gpt-5.4-mini": {
-						Modality:     modality.ModalityChat,
-						Capabilities: []modality.Capability{modality.CapabilityStreaming, modality.CapabilityFunctionCalling},
-					},
-				},
-			},
-		},
-	}
-
-	registry, warnings, err := New(cfg)
-	if err != nil {
-		t.Fatalf("New() error = %v", err)
-	}
-	if len(warnings) != 0 {
-		t.Fatalf("expected no warnings, got %v", warnings)
-	}
-
-	resolution, err := registry.RequireResolvedModel("gpt-5.4-mini", modality.ModalityChat, &modality.RoutingOptions{
-		Providers: []string{"openrouter"},
-	})
-	if err != nil {
-		t.Fatalf("RequireResolvedModel(family+routing) error = %v", err)
-	}
-	if resolution.Model.ID != "openrouter/openai/gpt-5.4-mini" {
-		t.Fatalf("resolved model = %q", resolution.Model.ID)
-	}
-	if resolution.Mode != "request_hint" {
-		t.Fatalf("resolution mode = %q", resolution.Mode)
-	}
-}
-
-func TestRegistryRequireResolvedModelExactBypassesRequestRouting(t *testing.T) {
-	cfg := &config.Config{
-		Providers: map[string]config.ProviderConfig{
-			"openai": {
-				APIKey: "sk-openai",
-				Models: map[string]config.ModelConfig{
-					"gpt-5.4-mini": {
-						Modality:     modality.ModalityChat,
-						Capabilities: []modality.Capability{modality.CapabilityStreaming, modality.CapabilityFunctionCalling},
-					},
-				},
-			},
-			"openrouter": {
-				APIKey: "sk-openrouter",
-				Models: map[string]config.ModelConfig{
-					"openai/gpt-5.4-mini": {
-						Modality:     modality.ModalityChat,
-						Capabilities: []modality.Capability{modality.CapabilityStreaming, modality.CapabilityFunctionCalling},
-					},
-				},
-			},
-		},
-	}
-
-	registry, warnings, err := New(cfg)
-	if err != nil {
-		t.Fatalf("New() error = %v", err)
-	}
-	if len(warnings) != 0 {
-		t.Fatalf("expected no warnings, got %v", warnings)
-	}
-
-	resolution, err := registry.RequireResolvedModel("openai/gpt-5.4-mini", modality.ModalityChat, &modality.RoutingOptions{
-		ExcludeProviders: []string{"openai"},
-	})
-	if err != nil {
-		t.Fatalf("RequireResolvedModel(exact+routing) error = %v", err)
-	}
-	if resolution.Model.ID != "openai/gpt-5.4-mini" {
-		t.Fatalf("resolved model = %q", resolution.Model.ID)
-	}
-	if resolution.Mode != "exact" {
-		t.Fatalf("resolution mode = %q", resolution.Mode)
-	}
-}
-
-func TestRegistryRegistersPhase2CProviders(t *testing.T) {
-	cfg := &config.Config{
-		Providers: map[string]config.ProviderConfig{
-			"google": {
-				APIKey:  "google-key",
-				BaseURL: "https://generativelanguage.googleapis.com",
-				Timeout: time.Minute,
-				Models: map[string]config.ModelConfig{
-					"gemini-2.5-flash": {
-						Modality:     modality.ModalityChat,
-						Capabilities: []modality.Capability{modality.CapabilityVision, modality.CapabilityFunctionCalling, modality.CapabilityStreaming},
-					},
-				},
-			},
-			"qwen": {
-				APIKey:  "qwen-key",
-				BaseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1",
-				Timeout: time.Minute,
-				Models: map[string]config.ModelConfig{
-					"qwen-max": {
-						Modality:     modality.ModalityChat,
-						Capabilities: []modality.Capability{modality.CapabilityVision, modality.CapabilityFunctionCalling, modality.CapabilityStreaming},
-					},
-				},
-			},
-		},
-		Routing: config.RoutingConfig{
-			Aliases: map[string]string{
-				"google-chat": "google/gemini-2.5-flash",
-				"qwen-chat":   "qwen/qwen-max",
-			},
-		},
-	}
-
-	registry, warnings, err := New(cfg)
-	if err != nil {
-		t.Fatalf("New() error = %v", err)
-	}
-	if len(warnings) != 0 {
-		t.Fatalf("expected no warnings, got %v", warnings)
-	}
-	if registry.Count() != 2 {
-		t.Fatalf("expected 2 models, got %d", registry.Count())
-	}
-	if _, _, err := registry.GetChatAdapter("google-chat"); err != nil {
-		t.Fatalf("GetChatAdapter(google alias) error = %v", err)
-	}
-	if _, _, err := registry.GetChatAdapter("qwen-chat"); err != nil {
-		t.Fatalf("GetChatAdapter(qwen alias) error = %v", err)
-	}
-}
-
-func TestRegistryRegistersPhase2DProvider(t *testing.T) {
-	cfg := &config.Config{
-		Providers: map[string]config.ProviderConfig{
-			"bytedance": {
-				APIKey:  "ark-key",
-				BaseURL: "https://ark.cn-beijing.volces.com/api/v3",
-				Timeout: time.Minute,
-				Models: map[string]config.ModelConfig{
-					"doubao-pro-256k": {
-						Modality:     modality.ModalityChat,
-						Capabilities: []modality.Capability{modality.CapabilityFunctionCalling, modality.CapabilityStreaming},
-						Endpoint:     "https://ark.cn-beijing.volces.com/api/v3",
-					},
-				},
-			},
-		},
-		Routing: config.RoutingConfig{
-			Aliases: map[string]string{
-				"doubao-chat": "bytedance/doubao-pro-256k",
-			},
-		},
-	}
-
-	registry, warnings, err := New(cfg)
-	if err != nil {
-		t.Fatalf("New() error = %v", err)
-	}
-	if len(warnings) != 0 {
-		t.Fatalf("expected no warnings, got %v", warnings)
-	}
-	if registry.Count() != 1 {
-		t.Fatalf("expected 1 model, got %d", registry.Count())
-	}
-	if _, _, err := registry.GetChatAdapter("doubao-chat"); err != nil {
-		t.Fatalf("GetChatAdapter(bytedance alias) error = %v", err)
-	}
-}
-
-func TestRegistryRegistersCurrentByteDanceModelsAndAliases(t *testing.T) {
-	cfg := &config.Config{
-		Providers: map[string]config.ProviderConfig{
-			"bytedance": {
-				APIKey:  "ark-key",
-				BaseURL: "https://ark.cn-beijing.volces.com/api/v3",
-				Timeout: time.Minute,
-				Models: map[string]config.ModelConfig{
-					"doubao-seed-2.0-pro": {
-						Modality:     modality.ModalityChat,
-						Capabilities: []modality.Capability{modality.CapabilityVision, modality.CapabilityFunctionCalling, modality.CapabilityStreaming},
-						Endpoint:     "https://ark.cn-beijing.volces.com/api/v3",
-					},
-					"doubao-seed-1.6-vision": {
-						Modality:     modality.ModalityChat,
-						Capabilities: []modality.Capability{modality.CapabilityVision, modality.CapabilityStreaming},
-						Endpoint:     "https://ark.cn-beijing.volces.com/api/v3",
-					},
-					"doubao-seedream-5.0-lite": {
-						Modality:      modality.ModalityImage,
-						Capabilities:  []modality.Capability{modality.CapabilityGeneration},
-						OutputFormats: []string{"png", "jpeg"},
-						Endpoint:      "https://ark.cn-beijing.volces.com/api/v3",
-					},
-					"doubao-seedance-2.0": {
-						Modality:         modality.ModalityVideo,
-						Capabilities:     []modality.Capability{modality.CapabilityTextToVideo, modality.CapabilityImageToVideo, modality.CapabilityLastFrame, modality.CapabilityReferenceImages, modality.CapabilityVideoInput, modality.CapabilityAudioInput, modality.CapabilityNativeAudio},
-						AllowedDurations: []int{4, 8, 12, 15},
-						Resolutions:      []string{"720p"},
-						Cancelable:       true,
-						Endpoint:         "https://ark.cn-beijing.volces.com/api/v3",
-					},
-				},
-			},
-		},
-		Routing: config.RoutingConfig{
-			Aliases: map[string]string{
-				"bytedance-chat":   "bytedance/doubao-seed-2.0-pro",
-				"bytedance-vision": "bytedance/doubao-seed-1.6-vision",
-				"bytedance-image":  "bytedance/doubao-seedream-5.0-lite",
-				"bytedance-video":  "bytedance/doubao-seedance-2.0",
-			},
-		},
-	}
-
-	registry, warnings, err := New(cfg)
-	if err != nil {
-		t.Fatalf("New() error = %v", err)
-	}
-	if len(warnings) != 0 {
-		t.Fatalf("expected no warnings, got %v", warnings)
-	}
-
-	if _, _, err := registry.GetChatAdapter("bytedance-chat"); err != nil {
-		t.Fatalf("GetChatAdapter(bytedance-chat) error = %v", err)
-	}
-	if _, _, err := registry.GetChatAdapter("bytedance-vision"); err != nil {
-		t.Fatalf("GetChatAdapter(bytedance-vision) error = %v", err)
-	}
-	if _, _, err := registry.GetImageAdapter("bytedance-image"); err != nil {
-		t.Fatalf("GetImageAdapter(bytedance-image) error = %v", err)
-	}
-	if _, _, err := registry.GetVideoAdapter("bytedance-video"); err != nil {
-		t.Fatalf("GetVideoAdapter(bytedance-video) error = %v", err)
-	}
-}
-
-func TestRegistryRegistersPhase3MetadataWithoutAdapters(t *testing.T) {
-	cfg := &config.Config{
-		Providers: map[string]config.ProviderConfig{
-			"openai": {
-				APIKey:  "sk-openai",
-				BaseURL: "https://api.openai.com/v1",
-				Timeout: time.Minute,
-				Models: map[string]config.ModelConfig{
-					"gpt-4o": {
-						Modality:     modality.ModalityChat,
-						Capabilities: []modality.Capability{modality.CapabilityStreaming},
-					},
-					"text-embedding-3-small": {
-						Modality:   modality.ModalityEmbed,
-						Dimensions: 1536,
-					},
-					"gpt-image-1": {
-						Modality:      modality.ModalityImage,
-						Capabilities:  []modality.Capability{modality.CapabilityGeneration, modality.CapabilityEditing},
-						OutputFormats: []string{"png"},
-					},
-					"tts-1": {
-						Modality:     modality.ModalityVoice,
-						Capabilities: []modality.Capability{modality.CapabilityTTS},
-						Voices:       []string{"nova"},
-					},
-				},
-			},
-			"google": {
-				APIKey:  "google-key",
-				BaseURL: "https://generativelanguage.googleapis.com",
-				Timeout: time.Minute,
-				Models: map[string]config.ModelConfig{
-					"gemini-embedding-001": {
-						Modality:   modality.ModalityEmbed,
-						Dimensions: 768,
-					},
-				},
-			},
-			"bytedance": {
-				APIKey:  "ark-key",
-				BaseURL: "https://ark.cn-beijing.volces.com/api/v3",
-				Timeout: time.Minute,
-				Models: map[string]config.ModelConfig{
-					"seedance-2.0": {
-						Modality:         modality.ModalityVideo,
-						Capabilities:     []modality.Capability{modality.CapabilityTextToVideo, modality.CapabilityImageToVideo, modality.CapabilityLastFrame, modality.CapabilityReferenceImages, modality.CapabilityVideoInput, modality.CapabilityAudioInput, modality.CapabilityNativeAudio},
-						MaxDuration:      15,
-						AllowedDurations: []int{4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15},
-						Resolutions:      []string{"720p"},
-						Cancelable:       true,
-						Endpoint:         "https://ark.cn-beijing.volces.com/api/v3",
-					},
-				},
-			},
-		},
-		Routing: config.RoutingConfig{
-			Aliases: map[string]string{
-				"default-embed": "openai/text-embedding-3-small",
-				"google-embed":  "google/gemini-embedding-001",
-				"default-image": "openai/gpt-image-1",
-				"default-tts":   "openai/tts-1",
-				"default-video": "bytedance/seedance-2.0",
-			},
-		},
-	}
-
-	registry, warnings, err := New(cfg)
-	if err != nil {
-		t.Fatalf("New() error = %v", err)
-	}
-	if registry.Count() != 6 {
-		t.Fatalf("expected 6 registered runtime models, got %d", registry.Count())
-	}
-	if len(warnings) != 0 {
-		t.Fatalf("expected no warnings, got %v", warnings)
-	}
-
-	imageModel, err := registry.RequireModel("default-image", modality.ModalityImage, modality.CapabilityGeneration)
-	if err != nil {
-		t.Fatalf("RequireModel(default-image) error = %v", err)
-	}
-	if imageModel.ID != "openai/gpt-image-1" {
-		t.Fatalf("unexpected resolved image model %q", imageModel.ID)
-	}
-
-	if _, _, err := registry.GetEmbedAdapter("default-embed"); err != nil {
-		t.Fatalf("expected OpenAI embed adapter, got %v", err)
-	}
-	if _, _, err := registry.GetEmbedAdapter("google-embed"); err != nil {
-		t.Fatalf("expected Google embed adapter, got %v", err)
-	}
-	if _, _, err := registry.GetImageAdapter("default-image"); err != nil {
-		t.Fatalf("expected OpenAI image adapter, got %v", err)
-	}
-	if _, _, err := registry.GetVoiceAdapter("default-tts"); err != nil {
-		t.Fatalf("expected OpenAI voice adapter, got %v", err)
-	}
-	if _, _, err := registry.GetVideoAdapter("default-video"); err != nil {
-		t.Fatalf("expected ByteDance video adapter, got %v", err)
-	}
-	if _, err := registry.RequireModel("default-image", modality.ModalityImage, modality.CapabilityMultiReference); !errors.Is(err, ErrCapabilityMissing) {
-		t.Fatalf("expected ErrCapabilityMissing, got %v", err)
-	}
-}
-
-func TestRegistryRegistersPhase3EImageProviders(t *testing.T) {
-	cfg := &config.Config{
-		Providers: map[string]config.ProviderConfig{
-			"bytedance": {
-				APIKey:  "ark-key",
-				BaseURL: "https://ark.cn-beijing.volces.com/api/v3",
-				Timeout: time.Minute,
-				Models: map[string]config.ModelConfig{
-					"seedream-4.5": {
-						Modality:      modality.ModalityImage,
-						Capabilities:  []modality.Capability{modality.CapabilityGeneration, modality.CapabilityEditing, modality.CapabilityMultiReference},
-						OutputFormats: []string{"png", "jpeg"},
-						Endpoint:      "https://ark.cn-beijing.volces.com/api/v3",
-					},
-				},
-			},
-			"qwen": {
-				APIKey:  "qwen-key",
-				BaseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1",
-				Timeout: time.Minute,
-				Models: map[string]config.ModelConfig{
-					"qwen-image-2.0": {
-						Modality:      modality.ModalityImage,
-						Capabilities:  []modality.Capability{modality.CapabilityGeneration, modality.CapabilityEditing},
-						OutputFormats: []string{"png"},
-					},
-				},
-			},
-		},
-		Routing: config.RoutingConfig{
-			Aliases: map[string]string{
-				"seedream-image": "bytedance/seedream-4.5",
-				"qwen-image":     "qwen/qwen-image-2.0",
-			},
-		},
-	}
-
-	registry, warnings, err := New(cfg)
-	if err != nil {
-		t.Fatalf("New() error = %v", err)
-	}
-	if len(warnings) != 0 {
-		t.Fatalf("expected no warnings, got %v", warnings)
-	}
-	if _, _, err := registry.GetImageAdapter("seedream-image"); err != nil {
-		t.Fatalf("GetImageAdapter(seedream alias) error = %v", err)
-	}
-	if _, _, err := registry.GetImageAdapter("qwen-image"); err != nil {
-		t.Fatalf("GetImageAdapter(qwen alias) error = %v", err)
-	}
-}
-
-func TestRegistryRegistersByteDanceVoicePerCapabilityCredentials(t *testing.T) {
-	cfg := &config.Config{
-		Providers: map[string]config.ProviderConfig{
-			"bytedance": {
-				APIKey:       "ark-key",
-				SpeechAPIKey: "speech-key",
-				BaseURL:      "https://ark.cn-beijing.volces.com/api/v3",
-				Timeout:      time.Minute,
-				Models: map[string]config.ModelConfig{
-					"doubao-tts-2.0": {
-						Modality:     modality.ModalityVoice,
-						Capabilities: []modality.Capability{modality.CapabilityTTS},
-						Voices:       []string{"zh_female_vv_uranus_bigtts"},
-						Endpoint:     "https://openspeech.bytedance.com/api/v3/tts/unidirectional/sse",
-					},
-					"doubao-asr-2.0": {
-						Modality:     modality.ModalityVoice,
-						Capabilities: []modality.Capability{modality.CapabilitySTT},
-						Formats:      []string{"wav"},
-						Endpoint:     "https://openspeech.bytedance.com/api/v3/auc/bigmodel/recognize/flash",
-					},
-				},
-			},
-		},
-	}
-
-	registry, warnings, err := New(cfg)
-	if err != nil {
-		t.Fatalf("New() error = %v", err)
-	}
-	if registry.Count() != 2 {
-		t.Fatalf("expected both ByteDance TTS/STT models to register, got %d", registry.Count())
-	}
-	if len(warnings) != 0 {
-		t.Fatalf("expected no warnings, got %v", warnings)
-	}
-	if _, _, err := registry.GetVoiceAdapter("bytedance/doubao-asr-2.0"); err != nil {
-		t.Fatalf("expected ByteDance STT adapter, got %v", err)
-	}
-	if _, _, err := registry.GetVoiceAdapter("bytedance/doubao-tts-2.0"); err != nil {
-		t.Fatalf("expected ByteDance TTS adapter, got %v", err)
-	}
-}
-
-func TestRegistryRegistersByteDanceStreamingTranscriptionModel(t *testing.T) {
-	cfg := &config.Config{
-		Providers: map[string]config.ProviderConfig{
-			"bytedance": {
-				AppID:             "app-123",
-				SpeechAccessToken: "speech-token",
-				SpeechAPIKey:      "speech-key",
-				BaseURL:           "https://ark.cn-beijing.volces.com/api/v3",
-				Timeout:           time.Minute,
-				Models: map[string]config.ModelConfig{
-					"doubao-streaming-asr-2.0": {
-						Modality:     modality.ModalityVoice,
-						Capabilities: []modality.Capability{modality.CapabilityStreaming},
-						Endpoint:     "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async",
-					},
-				},
-			},
-		},
-		Routing: config.RoutingConfig{
-			Aliases: map[string]string{
-				"bytedance-streaming-asr": "bytedance/doubao-streaming-asr-2.0",
-			},
-		},
-	}
-
-	registry, warnings, err := New(cfg)
-	if err != nil {
-		t.Fatalf("New() error = %v", err)
-	}
-	if len(warnings) != 0 {
-		t.Fatalf("expected no warnings, got %v", warnings)
-	}
-	if _, _, err := registry.GetStreamingTranscriptionAdapter("bytedance-streaming-asr"); err != nil {
-		t.Fatalf("expected ByteDance streaming transcription adapter, got %v", err)
-	}
-}
-
-func TestRegistryRegistersByteDanceVideoModelsWhenAPIKeyPresent(t *testing.T) {
-	cfg := &config.Config{
-		Providers: map[string]config.ProviderConfig{
-			"bytedance": {
-				APIKey:  "ark-key",
-				BaseURL: "https://ark.cn-beijing.volces.com/api/v3",
-				Timeout: time.Minute,
-				Models: map[string]config.ModelConfig{
-					"seedance-2.0": {
-						Modality:         modality.ModalityVideo,
-						Capabilities:     []modality.Capability{modality.CapabilityTextToVideo, modality.CapabilityVideoInput, modality.CapabilityAudioInput},
-						MaxDuration:      15,
-						AllowedDurations: []int{4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15},
-						Resolutions:      []string{"720p"},
-						Cancelable:       true,
-						Endpoint:         "https://ark.cn-beijing.volces.com/api/v3",
-					},
-				},
-			},
-		},
-		Routing: config.RoutingConfig{
-			Aliases: map[string]string{
-				"default-video": "bytedance/seedance-2.0",
-			},
-		},
-	}
-
-	registry, warnings, err := New(cfg)
-	if err != nil {
-		t.Fatalf("New() error = %v", err)
-	}
-	if len(warnings) != 0 {
-		t.Fatalf("expected no warnings, got %v", warnings)
-	}
-
-	videoModel, err := registry.RequireModel("default-video", modality.ModalityVideo, modality.CapabilityTextToVideo)
-	if err != nil {
-		t.Fatalf("RequireModel(default-video) error = %v", err)
-	}
-	if videoModel.MaxDuration != 15 || len(videoModel.Resolutions) != 1 {
-		t.Fatalf("expected video metadata to survive registry build, got %#v", videoModel)
-	}
-	if _, _, err := registry.GetVideoAdapter("default-video"); err != nil {
-		t.Fatalf("expected video adapter, got %v", err)
-	}
-}
-
-func TestRegistryRegistersPhase4CVideoProviders(t *testing.T) {
-	cfg := &config.Config{
-		Providers: map[string]config.ProviderConfig{
-			"openai": {
-				APIKey:  "sk-openai",
-				BaseURL: "https://api.openai.com/v1",
-				Timeout: time.Minute,
-				Models: map[string]config.ModelConfig{
-					"sora-2": {
-						Modality:         modality.ModalityVideo,
-						Capabilities:     []modality.Capability{modality.CapabilityTextToVideo, modality.CapabilityImageToVideo, modality.CapabilityNativeAudio},
-						AllowedDurations: []int{4, 8, 12},
-						AspectRatios:     []string{"16:9", "9:16"},
-						Resolutions:      []string{"720p"},
-						Cancelable:       false,
-					},
-				},
-			},
-			"google-vertex": {
-				ProjectID: "test-project",
-				Location:  "us-central1",
-				SecretKey: "vertex-job-secret",
-				Timeout:   time.Minute,
-				Models: map[string]config.ModelConfig{
-					"veo-3.1-generate-001": {
-						Modality:         modality.ModalityVideo,
-						Capabilities:     []modality.Capability{modality.CapabilityTextToVideo, modality.CapabilityImageToVideo, modality.CapabilityLastFrame, modality.CapabilityNativeAudio},
-						AllowedDurations: []int{4, 6, 8},
-						AspectRatios:     []string{"16:9", "9:16"},
-						Resolutions:      []string{"720p", "1080p"},
-						Cancelable:       true,
-					},
-				},
-			},
-		},
-		Routing: config.RoutingConfig{
-			Aliases: map[string]string{
-				"sora-video": "openai/sora-2",
-				"veo-video":  "google-vertex/veo-3.1-generate-001",
-			},
-		},
-	}
-
-	registry, warnings, err := New(cfg)
-	if err != nil {
-		t.Fatalf("New() error = %v", err)
-	}
-	if len(warnings) != 0 {
-		t.Fatalf("expected no warnings, got %v", warnings)
-	}
-
-	sora, err := registry.RequireModel("sora-video", modality.ModalityVideo, modality.CapabilityTextToVideo)
-	if err != nil {
-		t.Fatalf("RequireModel(sora-video) error = %v", err)
-	}
-	if sora.Cancelable || len(sora.AllowedDurations) != 3 || len(sora.AspectRatios) != 2 {
-		t.Fatalf("unexpected Sora metadata %#v", sora)
-	}
-
-	veo, err := registry.RequireModel("veo-video", modality.ModalityVideo, modality.CapabilityLastFrame)
-	if err != nil {
-		t.Fatalf("RequireModel(veo-video) error = %v", err)
-	}
-	if !veo.Cancelable || len(veo.Resolutions) != 2 {
-		t.Fatalf("unexpected Veo metadata %#v", veo)
-	}
-
-	if _, _, err := registry.GetVideoAdapter("sora-video"); err != nil {
-		t.Fatalf("expected Sora adapter, got %v", err)
-	}
-	if _, _, err := registry.GetVideoAdapter("veo-video"); err != nil {
-		t.Fatalf("expected Veo adapter, got %v", err)
-	}
-}
-
-func TestRegistryRegistersAudioModelsWithPipeline(t *testing.T) {
-	cfg := &config.Config{
-		Providers: map[string]config.ProviderConfig{
-			"openai": {
-				APIKey:  "sk-openai",
-				BaseURL: "https://api.openai.com/v1",
-				Timeout: time.Minute,
-				Models: map[string]config.ModelConfig{
-					"realtime-voice": {
-						Modality:     modality.ModalityAudio,
-						Capabilities: []modality.Capability{modality.CapabilityAudioInput, modality.CapabilityAudioOutput},
-						AudioPipeline: config.AudioPipelineConfig{
-							ChatModel: "gpt-4o-mini",
-							STTModel:  "whisper-1",
-							TTSModel:  "tts-1",
-						},
-						SessionTTL: 10 * time.Minute,
-					},
-					"gpt-4o-mini": {Modality: modality.ModalityChat},
-					"whisper-1":   {Modality: modality.ModalityVoice, Capabilities: []modality.Capability{modality.CapabilitySTT}},
-					"tts-1":       {Modality: modality.ModalityVoice, Capabilities: []modality.Capability{modality.CapabilityTTS}},
-				},
-			},
-		},
-		Routing: config.RoutingConfig{
-			Aliases: map[string]string{
-				"default-audio": "openai/realtime-voice",
-			},
-		},
-	}
-
-	registry, warnings, err := New(cfg)
-	if err != nil {
-		t.Fatalf("New() error = %v", err)
-	}
-	if registry.Count() != 4 {
-		t.Fatalf("expected runtime models, got %d", registry.Count())
-	}
-	if len(warnings) != 0 {
-		t.Fatalf("expected no warnings, got %v", warnings)
-	}
-	audioModel, err := registry.RequireModel("default-audio", modality.ModalityAudio, modality.CapabilityAudioInput, modality.CapabilityAudioOutput)
-	if err != nil {
-		t.Fatalf("expected audio alias to resolve, got %v", err)
-	}
-	if audioModel.SessionTTL != int64((10 * time.Minute).Seconds()) {
-		t.Fatalf("unexpected session ttl %#v", audioModel)
-	}
-	if _, _, err := registry.GetAudioAdapter("default-audio"); err != nil {
-		t.Fatalf("expected audio adapter, got %v", err)
-	}
-}
-
-func TestRegistryRegistersByteDanceRealtimeAudioModel(t *testing.T) {
-	cfg := &config.Config{
-		Providers: map[string]config.ProviderConfig{
-			"bytedance": {
-				AppID:             "app-123",
-				SpeechAccessToken: "speech-access-token",
-				SpeechAPIKey:      "speech-access-key",
-				BaseURL:           "https://ark.cn-beijing.volces.com/api/v3",
-				Timeout:           time.Minute,
-				Models: map[string]config.ModelConfig{
-					"doubao-audio": {
-						Modality:     modality.ModalityAudio,
-						Capabilities: []modality.Capability{modality.CapabilityAudioInput, modality.CapabilityAudioOutput},
-						Voices:       []string{"zh_female_vv_jupiter_bigtts"},
-						SessionTTL:   10 * time.Minute,
-						RealtimeSession: config.AudioRealtimeConfig{
-							Transport: "bytedance_dialog",
-							Auth:      "access_token",
-							Model:     "1.2.1.1",
-						},
-					},
-				},
-			},
-		},
-		Routing: config.RoutingConfig{
-			Aliases: map[string]string{
-				"bytedance-audio": "bytedance/doubao-audio",
-			},
-		},
-	}
-
-	registry, warnings, err := New(cfg)
-	if err != nil {
-		t.Fatalf("New() error = %v", err)
-	}
-	if len(warnings) != 0 {
-		t.Fatalf("expected no warnings, got %v", warnings)
-	}
-	audioModel, err := registry.RequireModel("bytedance-audio", modality.ModalityAudio, modality.CapabilityAudioInput, modality.CapabilityAudioOutput)
-	if err != nil {
-		t.Fatalf("expected audio alias to resolve, got %v", err)
-	}
-	if audioModel.SessionTTL != int64((10 * time.Minute).Seconds()) {
-		t.Fatalf("unexpected session ttl %#v", audioModel)
-	}
-	if _, _, err := registry.GetAudioAdapter("bytedance-audio"); err != nil {
-		t.Fatalf("expected ByteDance audio adapter, got %v", err)
-	}
+	return resolution.Model
 }

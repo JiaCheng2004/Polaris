@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -14,12 +15,11 @@ import (
 	"github.com/JiaCheng2004/Polaris/internal/config"
 	"github.com/JiaCheng2004/Polaris/internal/gateway/middleware"
 	"github.com/JiaCheng2004/Polaris/internal/modality"
-	"github.com/JiaCheng2004/Polaris/internal/provider"
 	"github.com/JiaCheng2004/Polaris/internal/store"
-	"github.com/JiaCheng2004/Polaris/internal/store/cache"
 )
 
 func TestVideoGenerationsLifecycleAndUsage(t *testing.T) {
+	videoPayload := []byte{0, 0, 0, 0x18, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm', 0, 0, 0, 1}
 	var upstream *httptest.Server
 	upstream = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -33,7 +33,7 @@ func TestVideoGenerationsLifecycleAndUsage(t *testing.T) {
 			w.WriteHeader(http.StatusNoContent)
 		case r.Method == http.MethodGet && r.URL.Path == "/video.mp4":
 			w.Header().Set("Content-Type", "video/mp4")
-			_, _ = w.Write([]byte("video-bytes"))
+			_, _ = w.Write(videoPayload)
 		default:
 			t.Fatalf("unexpected upstream %s %s", r.Method, r.URL.Path)
 		}
@@ -50,28 +50,15 @@ func TestVideoGenerationsLifecycleAndUsage(t *testing.T) {
 	}}
 
 	sqliteStore := testSQLiteStore(t)
-	registry, warnings, err := provider.New(cfg)
-	if err != nil {
-		t.Fatalf("provider.New() error = %v", err)
-	}
-	if len(warnings) != 0 {
-		t.Fatalf("expected no warnings, got %v", warnings)
-	}
 	requestLogger := store.NewAsyncRequestLogger(sqliteStore, slog.New(slog.NewTextHandler(io.Discard, nil)), store.NewLoggerConfig(10, 5*time.Millisecond))
 
-	engine, err := NewEngine(Dependencies{
+	engine := newGateway(t, Dependencies{
 		Config:        cfg,
-		Logger:        slog.New(slog.NewTextHandler(io.Discard, nil)),
-		Store:         sqliteStore,
-		Cache:         cache.NewMemory(),
-		Registry:      registry,
+		Persistence:   NewEvaluationPersistence(sqliteStore),
 		RequestLogger: requestLogger,
 	})
-	if err != nil {
-		t.Fatalf("NewEngine() error = %v", err)
-	}
 
-	submitReq := httptest.NewRequest(http.MethodPost, "/v1/video/generations", strings.NewReader(`{"model":"default-video","prompt":"A cinematic skyline","duration":8,"resolution":"720p"}`))
+	submitReq := httptest.NewRequest(http.MethodPost, "/v1/videos", strings.NewReader(`{"model":"default-video","prompt":"A cinematic skyline","duration":8,"resolution":"720p"}`))
 	submitReq.Header.Set("Authorization", "Bearer alpha-key")
 	submitReq.Header.Set("Content-Type", "application/json")
 	submitRes := httptest.NewRecorder()
@@ -92,7 +79,7 @@ func TestVideoGenerationsLifecycleAndUsage(t *testing.T) {
 		t.Fatalf("unexpected submit response %#v", submitBody)
 	}
 
-	getReq := httptest.NewRequest(http.MethodGet, "/v1/video/generations/"+submitBody.JobID, nil)
+	getReq := httptest.NewRequest(http.MethodGet, "/v1/videos/"+submitBody.JobID, nil)
 	getReq.Header.Set("Authorization", "Bearer alpha-key")
 	getRes := httptest.NewRecorder()
 	engine.ServeHTTP(getRes, getReq)
@@ -115,15 +102,15 @@ func TestVideoGenerationsLifecycleAndUsage(t *testing.T) {
 		t.Fatalf("unexpected get response %#v", getBody)
 	}
 
-	contentReq := httptest.NewRequest(http.MethodGet, "/v1/video/generations/"+submitBody.JobID+"/content", nil)
+	contentReq := httptest.NewRequest(http.MethodGet, "/v1/videos/"+submitBody.JobID+"/content", nil)
 	contentReq.Header.Set("Authorization", "Bearer alpha-key")
 	contentRes := httptest.NewRecorder()
 	engine.ServeHTTP(contentRes, contentReq)
-	if contentRes.Code != http.StatusOK || contentRes.Body.String() != "video-bytes" {
-		t.Fatalf("expected content 200 with bytes, got %d body=%s", contentRes.Code, contentRes.Body.String())
+	if contentRes.Code != http.StatusOK || !bytes.Equal(contentRes.Body.Bytes(), videoPayload) {
+		t.Fatalf("expected content 200 with bytes, got %d body=%x", contentRes.Code, contentRes.Body.Bytes())
 	}
 
-	cancelReq := httptest.NewRequest(http.MethodDelete, "/v1/video/generations/"+submitBody.JobID, nil)
+	cancelReq := httptest.NewRequest(http.MethodDelete, "/v1/videos/"+submitBody.JobID, nil)
 	cancelReq.Header.Set("Authorization", "Bearer alpha-key")
 	cancelRes := httptest.NewRecorder()
 	engine.ServeHTTP(cancelRes, cancelReq)
@@ -193,9 +180,9 @@ func TestVideoGenerationsEnforceJobOwnershipAndTokenValidity(t *testing.T) {
 		},
 	}
 
-	engine := newTestEngine(t, cfg)
+	engine := newGateway(t, Dependencies{Config: cfg})
 
-	submitReq := httptest.NewRequest(http.MethodPost, "/v1/video/generations", strings.NewReader(`{"model":"default-video","prompt":"A cinematic skyline"}`))
+	submitReq := httptest.NewRequest(http.MethodPost, "/v1/videos", strings.NewReader(`{"model":"default-video","prompt":"A cinematic skyline","duration":8}`))
 	submitReq.Header.Set("Authorization", "Bearer alpha-key")
 	submitReq.Header.Set("Content-Type", "application/json")
 	submitRes := httptest.NewRecorder()
@@ -211,7 +198,7 @@ func TestVideoGenerationsEnforceJobOwnershipAndTokenValidity(t *testing.T) {
 		t.Fatalf("decode submit response: %v", err)
 	}
 
-	wrongOwnerReq := httptest.NewRequest(http.MethodGet, "/v1/video/generations/"+submitBody.JobID, nil)
+	wrongOwnerReq := httptest.NewRequest(http.MethodGet, "/v1/videos/"+submitBody.JobID, nil)
 	wrongOwnerReq.Header.Set("Authorization", "Bearer beta-key")
 	wrongOwnerRes := httptest.NewRecorder()
 	engine.ServeHTTP(wrongOwnerRes, wrongOwnerReq)
@@ -219,7 +206,7 @@ func TestVideoGenerationsEnforceJobOwnershipAndTokenValidity(t *testing.T) {
 		t.Fatalf("expected forbidden job ownership error, got %d body=%s", wrongOwnerRes.Code, wrongOwnerRes.Body.String())
 	}
 
-	badTokenReq := httptest.NewRequest(http.MethodGet, "/v1/video/generations/vid_invalid", nil)
+	badTokenReq := httptest.NewRequest(http.MethodGet, "/v1/videos/vid_invalid", nil)
 	badTokenReq.Header.Set("Authorization", "Bearer alpha-key")
 	badTokenRes := httptest.NewRecorder()
 	engine.ServeHTTP(badTokenRes, badTokenReq)
@@ -253,7 +240,7 @@ func TestVideoGenerationsValidateCapabilitiesAndResolution(t *testing.T) {
 		},
 	}
 
-	engine := newTestEngine(t, cfg)
+	engine := newGateway(t, Dependencies{Config: cfg})
 
 	cases := []struct {
 		name string
@@ -263,31 +250,31 @@ func TestVideoGenerationsValidateCapabilitiesAndResolution(t *testing.T) {
 	}{
 		{
 			name: "resolution",
-			body: `{"model":"default-video","prompt":"hello","resolution":"1080p"}`,
+			body: `{"model":"default-video","prompt":"hello","duration":8,"resolution":"1080p"}`,
 			code: http.StatusBadRequest,
 			want: "unsupported_resolution",
 		},
 		{
 			name: "first_frame_capability",
-			body: `{"model":"default-video","prompt":"hello","first_frame":"https://example.com/frame.png"}`,
+			body: `{"model":"default-video","prompt":"hello","duration":8,"first_frame":"https://example.com/frame.png"}`,
 			code: http.StatusBadRequest,
 			want: "capability_missing",
 		},
 		{
 			name: "audio_capability",
-			body: `{"model":"default-video","prompt":"hello","with_audio":true}`,
+			body: `{"model":"default-video","prompt":"hello","duration":8,"with_audio":true}`,
 			code: http.StatusBadRequest,
 			want: "capability_missing",
 		},
 		{
 			name: "reference_video_capability",
-			body: `{"model":"default-video","prompt":"hello","reference_videos":["asset://video_123"]}`,
+			body: `{"model":"default-video","prompt":"hello","duration":8,"reference_videos":["https://example.com/video.mp4"]}`,
 			code: http.StatusBadRequest,
 			want: "capability_missing",
 		},
 		{
 			name: "audio_input_capability",
-			body: `{"model":"default-video","prompt":"hello","reference_images":["https://example.com/ref.png"],"audio":"asset://audio_123"}`,
+			body: `{"model":"default-video","prompt":"hello","duration":8,"reference_images":["https://example.com/ref.png"],"audio":"https://example.com/audio.wav"}`,
 			code: http.StatusBadRequest,
 			want: "capability_missing",
 		},
@@ -295,7 +282,7 @@ func TestVideoGenerationsValidateCapabilitiesAndResolution(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodPost, "/v1/video/generations", strings.NewReader(tc.body))
+			req := httptest.NewRequest(http.MethodPost, "/v1/videos", strings.NewReader(tc.body))
 			req.Header.Set("Authorization", "Bearer alpha-key")
 			req.Header.Set("Content-Type", "application/json")
 			res := httptest.NewRecorder()
@@ -317,7 +304,7 @@ func TestVideoGenerationsValidateParityInputs(t *testing.T) {
 		AllowedModels: []string{"bytedance/*"},
 	}}
 
-	engine := newTestEngine(t, cfg)
+	engine := newGateway(t, Dependencies{Config: cfg})
 
 	cases := []struct {
 		name string
@@ -327,37 +314,37 @@ func TestVideoGenerationsValidateParityInputs(t *testing.T) {
 	}{
 		{
 			name: "last_frame_requires_first_frame",
-			body: `{"model":"default-video","prompt":"hello","last_frame":"https://example.com/end.png"}`,
+			body: `{"model":"default-video","prompt":"hello","duration":8,"last_frame":"https://example.com/end.png"}`,
 			code: http.StatusBadRequest,
 			want: "missing_first_frame",
 		},
 		{
 			name: "first_frame_conflicts_with_reference_images",
-			body: `{"model":"default-video","prompt":"hello","first_frame":"https://example.com/start.png","reference_images":["https://example.com/ref.png"]}`,
+			body: `{"model":"default-video","prompt":"hello","duration":8,"first_frame":"https://example.com/start.png","reference_images":["https://example.com/ref.png"]}`,
 			code: http.StatusBadRequest,
 			want: "conflicting_inputs",
 		},
 		{
 			name: "first_frame_conflicts_with_reference_videos",
-			body: `{"model":"default-video","prompt":"hello","first_frame":"https://example.com/start.png","reference_videos":["asset://video_123"]}`,
+			body: `{"model":"default-video","prompt":"hello","duration":8,"first_frame":"https://example.com/start.png","reference_videos":["https://example.com/video.mp4"]}`,
 			code: http.StatusBadRequest,
 			want: "conflicting_inputs",
 		},
 		{
 			name: "first_frame_conflicts_with_audio",
-			body: `{"model":"default-video","prompt":"hello","first_frame":"https://example.com/start.png","audio":"asset://audio_123"}`,
+			body: `{"model":"default-video","prompt":"hello","duration":8,"first_frame":"https://example.com/start.png","audio":"https://example.com/audio.wav"}`,
 			code: http.StatusBadRequest,
 			want: "conflicting_inputs",
 		},
 		{
 			name: "audio_requires_reference_media",
-			body: `{"model":"default-video","prompt":"hello","audio":"asset://audio_123"}`,
+			body: `{"model":"default-video","prompt":"hello","duration":8,"audio":"https://example.com/audio.wav"}`,
 			code: http.StatusBadRequest,
 			want: "invalid_audio",
 		},
 		{
 			name: "empty_reference_video",
-			body: `{"model":"default-video","prompt":"hello","reference_videos":["  "]}`,
+			body: `{"model":"default-video","prompt":"hello","duration":8,"reference_videos":["  "]}`,
 			code: http.StatusBadRequest,
 			want: "invalid_reference_videos",
 		},
@@ -365,7 +352,7 @@ func TestVideoGenerationsValidateParityInputs(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodPost, "/v1/video/generations", strings.NewReader(tc.body))
+			req := httptest.NewRequest(http.MethodPost, "/v1/videos", strings.NewReader(tc.body))
 			req.Header.Set("Authorization", "Bearer alpha-key")
 			req.Header.Set("Content-Type", "application/json")
 			res := httptest.NewRecorder()
@@ -379,63 +366,36 @@ func TestVideoGenerationsValidateParityInputs(t *testing.T) {
 
 func TestVideoGenerationsRejectNonCancelableModels(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && r.URL.Path == "/videos" {
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"id":"video_123","status":"queued","model":"sora-2"}`))
-			return
+		if r.Method != http.MethodPost {
+			t.Errorf("unexpected upstream %s %s", r.Method, r.URL.Path)
 		}
-		t.Fatalf("unexpected upstream %s %s", r.Method, r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"task_123","status":"submitted"}`))
 	}))
 	defer upstream.Close()
-
-	cfg := testConfig(t)
+	cfg := testVideoConfig(t, upstream.URL+"/api/v3")
 	cfg.Auth.Mode = config.AuthModeStatic
 	cfg.Auth.StaticKeys = []config.StaticKeyConfig{{
-		Name:          "alpha",
-		KeyHash:       middleware.HashAPIKey("alpha-key"),
-		RateLimit:     "10/min",
-		AllowedModels: []string{"openai/*"},
+		Name: "alpha", KeyHash: middleware.HashAPIKey("alpha-key"), RateLimit: "10/min", AllowedModels: []string{"bytedance/*"},
 	}}
-	cfg.Providers = map[string]config.ProviderConfig{
-		"openai": {
-			APIKey:  "sk-openai",
-			BaseURL: upstream.URL,
-			Timeout: time.Second,
-			Models: map[string]config.ModelConfig{
-				"sora-2": {
-					Modality:         modality.ModalityVideo,
-					Capabilities:     []modality.Capability{modality.CapabilityTextToVideo, modality.CapabilityImageToVideo, modality.CapabilityNativeAudio},
-					AllowedDurations: []int{4, 8, 12},
-					AspectRatios:     []string{"16:9", "9:16"},
-					Resolutions:      []string{"720p"},
-					Cancelable:       false,
-				},
-			},
-		},
-	}
-	cfg.Routing.Aliases = map[string]string{
-		"default-video": "openai/sora-2",
-	}
+	model := cfg.Providers["bytedance"].Models["seedance-2.0"]
+	model.Cancelable = false
+	cfg.Providers["bytedance"].Models["seedance-2.0"] = model
+	engine := newGateway(t, Dependencies{Config: cfg})
 
-	engine := newTestEngine(t, cfg)
-
-	submitReq := httptest.NewRequest(http.MethodPost, "/v1/video/generations", strings.NewReader(`{"model":"default-video","prompt":"hello","duration":8,"aspect_ratio":"16:9","resolution":"720p"}`))
+	submitReq := httptest.NewRequest(http.MethodPost, "/v1/videos", strings.NewReader(`{"model":"default-video","prompt":"hello","duration":8,"resolution":"720p"}`))
 	submitReq.Header.Set("Authorization", "Bearer alpha-key")
 	submitReq.Header.Set("Content-Type", "application/json")
 	submitRes := httptest.NewRecorder()
 	engine.ServeHTTP(submitRes, submitReq)
-	if submitRes.Code != http.StatusOK {
-		t.Fatalf("expected submit 200, got %d body=%s", submitRes.Code, submitRes.Body.String())
-	}
-
 	var submitBody struct {
 		JobID string `json:"job_id"`
 	}
-	if err := json.Unmarshal(submitRes.Body.Bytes(), &submitBody); err != nil {
-		t.Fatalf("decode submit response: %v", err)
+	if err := json.Unmarshal(submitRes.Body.Bytes(), &submitBody); err != nil || submitRes.Code != http.StatusOK {
+		t.Fatalf("submit = %d %s, %v", submitRes.Code, submitRes.Body, err)
 	}
 
-	cancelReq := httptest.NewRequest(http.MethodDelete, "/v1/video/generations/"+submitBody.JobID, nil)
+	cancelReq := httptest.NewRequest(http.MethodDelete, "/v1/videos/"+submitBody.JobID, nil)
 	cancelReq.Header.Set("Authorization", "Bearer alpha-key")
 	cancelRes := httptest.NewRecorder()
 	engine.ServeHTTP(cancelRes, cancelReq)

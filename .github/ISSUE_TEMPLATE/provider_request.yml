@@ -15,6 +15,13 @@ body:
       label: API documentation URL
     validations:
       required: true
+  - type: input
+    id: revision
+    attributes:
+      label: API revision and region
+      description: Documented API/model revision, account tier, and region in which it is available.
+    validations:
+      required: true
   - type: checkboxes
     id: modalities
     attributes:
@@ -38,5 +45,15 @@ body:
   - type: textarea
     id: notes
     attributes:
-      label: Auth and quirks
-      description: Auth scheme, base URL, streaming format, and any known gotchas.
+      label: Operation evidence and quirks
+      description: Exact operation/model combinations, auth scheme, base URLs, streaming events, file/media limits, error format, idempotency, and known regional or account-tier constraints.
+    validations:
+      required: true
+  - type: checkboxes
+    id: evidence
+    attributes:
+      label: Certification evidence
+      options:
+        - label: I can help run credential-gated tests without posting credentials or sensitive payloads.
+        - label: I understand adapter presence does not make an operation certified or stable.
+          required: true

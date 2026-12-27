@@ -1,132 +1,91 @@
-# Console
+# Administration console
 
-The Polaris Console is an optional web UI for operating a Polaris gateway. It is a
-standalone single-page app under `web/console/` that talks to a gateway over its
-`/v1` API and holds no state of its own. It is not part of the gateway binary and
-is not required to run Polaris.
+The console is a web page for one gateway: its models, usage, budgets, keys, and audit
+events, and a playground for requests. It is optional. Everything it does goes through the
+public [API](./API_REFERENCE.md), with the permissions of the key that you enter.
 
-It complements Grafana rather than replacing it. Grafana owns aggregate time-series
-metrics (traffic, latency percentiles, errors, throughput, cost). The console owns
-management and drill-down: the control plane, the model catalog, live provider
-health, usage and cost breakdowns, an audit trail, and a routing playground.
+![The overview page of the console with sample data: requests, tokens, cost, and error rate of the last 14 days, and the most expensive models](./assets/console-overview-light.png)
 
-## Run it
+It does not replace monitoring. Use [metrics and traces](./CONFIGURATION.md#observability)
+for long periods and for alerts.
 
-```bash
-cd web/console
-npm ci
-npm run dev      # http://localhost:5173
-```
+## Trying it out
 
-For a production build:
+With the development stack:
 
 ```bash
-npm run build    # static assets in web/console/dist — serve from any static host
+COMPOSE_PROFILES=console ./scripts/stack.sh up dev
+./scripts/stack.sh bootstrap dev
 ```
 
-### Embedded in the gateway (optional)
+Open <http://localhost:5173>, enter `http://localhost:8080`, and use the key from
+`tmp/bootstrap/project-admin.json`.
 
-The console can also be served **from the gateway binary itself** — handy for a
-single-container deployment. This is opt-in and does not affect the default build:
-the standard `make build` / image stays lean, pure-Go, and console-free. A binary
-built with the `console` tag embeds the SPA and serves it on its own port when you
-pass `--console`:
+## Serving it
+
+Releases do not contain the console, so build it from the source of the **same version** as
+the gateway. There are three ways:
+
+| Command | Result |
+| --- | --- |
+| `make build-console` | `bin/polaris` with the console in it |
+| `docker build --file deployments/Dockerfile --target console --tag polaris:console .` | an image of the gateway with the console in it |
+| `docker build --file web/console/Dockerfile --tag polaris-console .` | an image with only the console, on port 8080 |
+
+A gateway with the console in it serves it with `--console`, at an address of its own.
+`--console-addr` changes that; without it, the console listens on port 8081 of **all**
+addresses:
 
 ```bash
-make build-console                       # builds the console, embeds it, compiles with -tags console
-./bin/polaris --config ./config/polaris.yaml --console        # API on :8080, console on :8081
-# ./bin/polaris ... --console --console-addr :9000            # override the console port
+./bin/polaris --console --console-addr 127.0.0.1:8081
 ```
 
-Or use the batteries-included image (`deployments/Dockerfile.console`):
+Both images run without root and with a read-only file system.
 
-```bash
-docker build -f deployments/Dockerfile.console -t polaris-console .
-docker run --rm -p 8080:8080 -p 8081:8081 polaris-console      # console at http://localhost:8081
-```
+> [!CAUTION]
+> Without `--console-addr`, everybody in your network can open the console. They cannot do
+> anything without a key, but nobody except administrators should reach it.
 
-The embedded console is served on a **separate listener** from the API and is an
-admin surface, so in production put it behind your own TLS/reverse proxy and
-network controls. Running the standard (non-`console`) binary with `--console`
-prints a pointer to run the console standalone instead of failing.
+## Connecting
 
-Then open the console and connect:
-
-- **Gateway base URL** — e.g. `http://localhost:8080`.
-- **Admin bearer token** — the bootstrap admin key, or a virtual key created with
-  `is_admin: true`. The console authenticates with `Authorization: Bearer` for both
-  observability and control-plane calls.
-
-The token is kept only in the browser tab's `sessionStorage` and is cleared when the
-tab closes. Provider secrets are never stored or displayed; stored MCP upstream
-headers are redacted in the UI.
-
-## Getting an admin token
-
-If this is a fresh gateway and you don't have an admin key yet, use the **bootstrap
-admin key**. You choose the key; the gateway only ever stores its SHA-256 hash. No
-Go toolchain is required — any machine with `openssl` can produce it:
-
-```bash
-# 1. Choose a strong admin key — this is the value you paste into the console. Keep it.
-export POLARIS_ADMIN_KEY=$(openssl rand -hex 32)
-
-# 2. Compute the hash to put in config (only the hash is ever persisted).
-echo "sha256:$(printf '%s' "$POLARIS_ADMIN_KEY" | openssl dgst -sha256 -r | awk '{print $1}')"
-```
-
-Then start the gateway with `auth.mode: virtual_keys` and `control_plane.enabled: true`,
-setting the printed `sha256:…` value as either the config field or the env var:
+The console needs the public address of the gateway and a key. The browser calls the gateway
+directly, so the gateway must allow the origin of the console:
 
 ```yaml
 runtime:
-  auth:
-    mode: virtual_keys
-    bootstrap_admin_key_hash: sha256:…   # the value printed above
-  control_plane:
-    enabled: true
+  server:
+    cors:
+      allowed_origins: ["https://console.example.com"]
 ```
 
-or `-e POLARIS_BOOTSTRAP_ADMIN_KEY_HASH=sha256:…`. Log into the console with
-`$POLARIS_ADMIN_KEY`. Once in, mint a durable admin key under **Virtual Keys**
-(`is_admin: true`) and use that going forward; the bootstrap key is only for
-first access. (If you have a Go toolchain, `go run ./scripts/generate-key.go`
-produces a key and its hash as an alternative.)
+Without this, the console says that the gateway cannot be reached, because the browser hides
+the answer. The [other defaults of CORS](./CONFIGURATION.md#web-pages) are right for it.
 
-## What it shows
-
-| Section | Source |
+| Key | Pages |
 | --- | --- |
-| Overview | admin usage snapshot + live `/ready` provider health |
-| Usage & Cost | admin usage with per-model / provider / modality / status breakdowns and token economics (input, output, cached, cache-write) |
-| Providers | live circuit-breaker, health score, error rate, EWMA latency, in-flight from `/ready` |
-| Models | `/v1/models` catalog — families, aliases, capabilities, verification, routing |
-| Projects, Virtual Keys, Policies, Budgets, Tools, Toolsets, MCP Bindings | control-plane create/list (the API is create-and-list; there is no edit, and only keys can be revoked) |
-| Audit Log | admin audit-event listing |
-| Playground | send a chat/embeddings request and watch the stream, resolved provider/model, and usage/cost |
+| none, with `auth.mode: none` | Overview, Providers, Models, Playground, Settings |
+| with `project:read` | also Project |
+| with `project:admin` | also Usage & Cost, Audit Log, Service Accounts, API Keys, Hard Budgets |
 
-Usage, Cost, and Audit require the gateway's admin analytics endpoints
-(`GET /v1/admin/usage`, `GET /v1/admin/audit-events`) and `control_plane.enabled: true`.
-Against an older gateway those sections stay empty while the rest continues to work.
+The playground sends real requests, so its key also needs `interaction:create`, and its answers
+cost money. The [evaluation modes](./AUTHENTICATION.md#evaluation-modes) have no projects to
+manage; their virtual keys and policies are not in the console.
 
-## Design
+Hard budgets, for example, look like this, here in the dark theme and with sample data:
 
-Two independent controls in the top bar:
-
-- **Theme** — light or dark (defaults to the OS preference).
-- **Mode** — Standard (a clean, minimalist operator UI) or Advanced (a high-density
-  tactical-telemetry style). Both work in either theme.
-
-## CORS
-
-For local development the gateway allows `localhost` origins out of the box, so no
-change is needed. To serve the console from another origin in production, add that
-origin to `runtime.server.cors.allowed_origins` in the gateway config — a
-configuration change only, no code change. `Authorization`, `DELETE`, and the
-`X-Polaris-*` response headers the console reads are already permitted.
+![The page for hard budgets: three budgets with their limit, window, and what is spent, held, and remaining](./assets/console-budgets-dark.png)
 
 ## Security
 
-The console requires an admin credential and can therefore issue and revoke keys and
-create control-plane resources. Treat access to a connected console as equivalent to
-holding the admin key. Serve it over HTTPS in production and restrict who can reach it.
+- The key stays in the memory of the page. Reloading, closing, or disconnecting forgets it,
+  and so does the first answer that refuses it. Only the address of the gateway and the theme
+  are stored in the browser.
+- Whoever controls the browser can still read the key. Use a browser profile without
+  extensions, and a key with an expiry date.
+- Serve the console and the gateway over HTTPS, and let only administrators reach the console.
+- Never point it at the private address for `/ready` and metrics.
+- Both ways of serving it send a content security policy and forbid other pages to embed it.
+  If you serve the files yourself, copy the headers from `web/console/nginx.conf`.
+
+[`web/console`](https://github.com/JiaCheng2004/Polaris/tree/main/web/console) explains how to
+change the console.

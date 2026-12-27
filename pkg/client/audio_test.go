@@ -16,7 +16,7 @@ func TestCreateAndDialAudioSession(t *testing.T) {
 	var server *httptest.Server
 	mux := http.NewServeMux()
 
-	mux.HandleFunc("/v1/audio/sessions", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v1/realtime/sessions", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			t.Fatalf("unexpected method %s", r.Method)
 		}
@@ -27,22 +27,22 @@ func TestCreateAndDialAudioSession(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			t.Fatalf("decode request: %v", err)
 		}
-		if req.Model != "default-audio" || req.Voice != "nova" || req.TurnDetection == nil || req.TurnDetection.Mode != "manual" {
+		if req.Model != "default-realtime" || req.Voice != "nova" || req.TurnDetection == nil || req.TurnDetection.Mode != "manual" {
 			t.Fatalf("unexpected request %#v", req)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{
 			"id":"audsess_123",
 			"object":"audio.session",
-			"model":"openai/gpt-4o-audio",
+			"model":"openai/gpt-realtime-2.1",
 			"expires_at":1712699999,
-			"websocket_url":"` + strings.Replace(server.URL, "http://", "ws://", 1) + `/v1/audio/sessions/audsess_123/ws",
+			"websocket_url":"` + strings.Replace(server.URL, "http://", "ws://", 1) + `/v1/realtime/sessions/audsess_123/ws",
 			"client_secret":"audsec_123"
 		}`))
 	})
 
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
-	mux.HandleFunc("/v1/audio/sessions/audsess_123/ws", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v1/realtime/sessions/audsess_123/ws", func(w http.ResponseWriter, r *http.Request) {
 		if got := r.Header.Get("Authorization"); got != "Bearer audsec_123" {
 			t.Fatalf("unexpected websocket auth header %q", got)
 		}
@@ -77,7 +77,7 @@ func TestCreateAndDialAudioSession(t *testing.T) {
 	client := newTestClient(t, server.URL, WithAPIKey("secret"))
 
 	session, err := client.CreateAudioSession(context.Background(), &AudioSessionRequest{
-		Model: "default-audio",
+		Model: "default-realtime",
 		Voice: "nova",
 		TurnDetection: &AudioTurnDetection{
 			Mode: "manual",
@@ -122,5 +122,18 @@ func TestCreateAndDialAudioSession(t *testing.T) {
 	}
 	if completed.Usage == nil || completed.Usage.Source != "provider_reported" {
 		t.Fatalf("unexpected completed usage %#v", completed)
+	}
+}
+
+func TestDialAudioSessionRejectsForeignWebSocketOrigin(t *testing.T) {
+	t.Parallel()
+
+	client := newTestClient(t, "https://gateway.example")
+	_, err := client.DialAudioSession(context.Background(), &AudioSession{
+		ClientSecret: "audsec_123",
+		WebSocketURL: "wss://attacker.example/session",
+	})
+	if err == nil || !strings.Contains(err.Error(), "origin does not match") {
+		t.Fatalf("DialAudioSession() error = %v, want origin error", err)
 	}
 }

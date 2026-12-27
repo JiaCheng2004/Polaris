@@ -3,7 +3,6 @@ package transport
 import (
 	"context"
 	"errors"
-	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -24,15 +23,6 @@ func TestReqOptionEdgeCases(t *testing.T) {
 	WithHeaders(map[string]string{"B": "2"})(&r)
 	if r.Headers["A"] != "1" || r.Headers["B"] != "2" {
 		t.Fatalf("headers = %v", r.Headers)
-	}
-}
-
-func TestFirstNonEmpty(t *testing.T) {
-	if got := firstNonEmpty("", "  ", "x", "y"); got != "x" {
-		t.Fatalf("firstNonEmpty = %q", got)
-	}
-	if got := firstNonEmpty("", "   "); got != "" {
-		t.Fatalf("firstNonEmpty(all empty) = %q", got)
 	}
 }
 
@@ -103,7 +93,7 @@ func TestRetriesTransportErrorThenSucceeds(t *testing.T) {
 		Retry:        RetryPolicy{MaxAttempts: 2, InitialDelay: time.Millisecond, MaxDelay: time.Millisecond},
 		HTTPClient:   &http.Client{Timeout: 5 * time.Second, Transport: &flakyRoundTripper{failuresLeft: 1, base: http.DefaultTransport}},
 	})
-	if err := c.JSON(context.Background(), http.MethodPost, "/", map[string]int{}, nil); err != nil {
+	if err := c.JSON(context.Background(), http.MethodPost, "/", map[string]int{}, nil, WithRetryable()); err != nil {
 		t.Fatalf("JSON() = %v (transport error should have been retried)", err)
 	}
 }
@@ -120,34 +110,6 @@ func TestStreamErrorStatusTranslated(t *testing.T) {
 	var apiErr *apierror.APIError
 	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusBadRequest {
 		t.Fatalf("Stream() err = %v, want 400 APIError", err)
-	}
-}
-
-func TestRawSuccessAndErrorStatus(t *testing.T) {
-	var fail atomic.Bool
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		if fail.Load() {
-			w.WriteHeader(http.StatusForbidden)
-			return
-		}
-		_, _ = w.Write([]byte("raw-ok"))
-	}))
-	defer srv.Close()
-
-	c := testClient(t, srv.URL, RetryPolicy{MaxAttempts: 1})
-	resp, err := c.Raw(context.Background(), http.MethodGet, "/asset", nil, "")
-	if err != nil {
-		t.Fatalf("Raw() = %v", err)
-	}
-	data, _ := io.ReadAll(resp.Body)
-	_ = resp.Body.Close()
-	if string(data) != "raw-ok" {
-		t.Fatalf("raw body = %q", data)
-	}
-
-	fail.Store(true)
-	if _, err := c.Raw(context.Background(), http.MethodGet, "/asset", nil, ""); err == nil {
-		t.Fatal("Raw() error = nil, want 403")
 	}
 }
 

@@ -11,11 +11,13 @@ import (
 	"github.com/fsnotify/fsnotify"
 )
 
+// Watcher calls a function when the configuration file or a file it imports
+// changes, and when the process receives a signal.
 type Watcher struct {
+	root        string
 	files       map[string]struct{}
 	dirs        map[string]struct{}
 	fileWatches map[string]struct{}
-	root        string
 	debounce    time.Duration
 	watcher     *fsnotify.Watcher
 	onReload    func(string)
@@ -23,146 +25,69 @@ type Watcher struct {
 	closeOnce   sync.Once
 }
 
-func NewWatcher(path string, debounce time.Duration, onReload func(string), onError func(error)) (*Watcher, error) {
-	absolutePath, err := filepath.Abs(path)
+// NewWatcher begins to watch the configuration at path. Run reports the changes from
+// then on, and changes that follow each other within debounce only once.
+func NewWatcher(path string, debounce time.Duration) (*Watcher, error) {
+	root, err := filepath.Abs(path)
 	if err != nil {
 		return nil, fmt.Errorf("resolve config path: %w", err)
 	}
-	files, err := ConfigFiles(absolutePath)
-	if err != nil {
-		return nil, err
-	}
-
 	watcher, err := fsnotify.NewWatcher()
 	if err != nil {
 		return nil, fmt.Errorf("create fsnotify watcher: %w", err)
 	}
-
-	if debounce <= 0 {
-		debounce = 250 * time.Millisecond
-	}
-	if onReload == nil {
-		onReload = func(string) {}
-	}
-	if onError == nil {
-		onError = func(error) {}
-	}
-
-	watchedDirs := map[string]struct{}{}
-	fileWatches := map[string]struct{}{}
-	watchedFiles := make(map[string]struct{}, len(files))
-	for _, file := range files {
-		cleanFile := filepath.Clean(file)
-		watchedFiles[cleanFile] = struct{}{}
-		dir := filepath.Dir(cleanFile)
-		if _, exists := watchedDirs[dir]; !exists {
-			if err := watcher.Add(dir); err != nil {
-				_ = watcher.Close()
-				return nil, fmt.Errorf("watch config directory %s: %w", dir, err)
-			}
-			watchedDirs[dir] = struct{}{}
-		}
-		if err := watcher.Add(cleanFile); err != nil {
-			_ = watcher.Close()
-			return nil, fmt.Errorf("watch config file %s: %w", cleanFile, err)
-		}
-		fileWatches[cleanFile] = struct{}{}
-	}
-
-	return &Watcher{
-		files:       watchedFiles,
-		dirs:        watchedDirs,
-		fileWatches: fileWatches,
-		root:        absolutePath,
+	w := &Watcher{
+		root:        root,
+		dirs:        map[string]struct{}{},
+		fileWatches: map[string]struct{}{},
 		debounce:    debounce,
 		watcher:     watcher,
-		onReload:    onReload,
-		onError:     onError,
-		closeOnce:   sync.Once{},
-	}, nil
+	}
+	if err := w.refreshFiles(); err != nil {
+		_ = watcher.Close()
+		return nil, err
+	}
+	return w, nil
 }
 
-func (w *Watcher) Run(ctx context.Context, signals <-chan os.Signal) {
-	var (
-		timer   *time.Timer
-		timerCh <-chan time.Time
-		pending string
-	)
-
-	defer func() {
-		_ = w.Close()
-	}()
-
-	schedule := func(trigger string) {
-		pending = trigger
-		if timer == nil {
-			timer = time.NewTimer(w.debounce)
-			timerCh = timer.C
-			return
-		}
-		if !timer.Stop() {
-			select {
-			case <-timer.C:
-			default:
-			}
-		}
-		timer.Reset(w.debounce)
-		timerCh = timer.C
-	}
-
-	flush := func() {
-		if pending == "" {
-			return
-		}
-		trigger := pending
-		pending = ""
-		if err := w.refreshFiles(); err != nil {
-			w.onError(err)
-		}
-		w.onReload(trigger)
-	}
+// Run calls onReload with the cause after each change and signal, until ctx ends.
+func (w *Watcher) Run(ctx context.Context, signals <-chan os.Signal, onReload func(string), onError func(error)) {
+	defer func() { _ = w.Close() }()
+	w.onReload, w.onError = onReload, onError
+	timer := time.NewTimer(w.debounce)
+	timer.Stop()
+	defer timer.Stop()
+	// changed holds the events since the last quiet period by path.
+	changed := map[string]fsnotify.Op{}
 
 	for {
 		select {
 		case <-ctx.Done():
-			if timer != nil {
-				timer.Stop()
-			}
 			return
 		case sig, ok := <-signals:
 			if !ok {
 				signals = nil
 				continue
 			}
-			if sig != nil {
-				if err := w.refreshFiles(); err != nil {
-					w.onError(err)
-				}
-				w.onReload("signal:" + sig.String())
-			}
-		case <-timerCh:
-			timerCh = nil
-			flush()
+			w.refresh()
+			w.onReload("signal:" + sig.String())
+		case <-timer.C:
+			w.handleChanges(changed)
+			clear(changed)
 		case event, ok := <-w.watcher.Events:
 			if !ok {
 				return
 			}
-			if event.Op&(fsnotify.Remove|fsnotify.Rename) != 0 {
-				delete(w.fileWatches, filepath.Clean(event.Name))
+			name := filepath.Clean(event.Name)
+			if event.Has(fsnotify.Remove) || event.Has(fsnotify.Rename) {
+				delete(w.fileWatches, name)
 			}
-			if w.isRelevant(event) {
-				schedule("fsnotify:" + event.Op.String())
-				continue
+			// Other files in the directory, such as a database, may change all
+			// the time. They must not keep the quiet period from ending.
+			if len(changed) == 0 || w.isWatched(name) {
+				timer.Reset(w.debounce)
 			}
-			if w.shouldRefreshForUnknownEvent(event) {
-				if err := w.refreshFiles(); err != nil {
-					w.onError(err)
-					continue
-				}
-				if w.isRelevant(event) {
-					schedule("fsnotify:" + event.Op.String())
-				}
-			}
+			changed[name] |= event.Op
 		case err, ok := <-w.watcher.Errors:
 			if !ok {
 				return
@@ -172,70 +97,76 @@ func (w *Watcher) Run(ctx context.Context, signals <-chan os.Signal) {
 	}
 }
 
+// handleChanges reloads if any of the changed paths belongs to the
+// configuration, before or after the change. A file that was not part of it can
+// become one, when an import appears after the file that names it.
+func (w *Watcher) handleChanges(changed map[string]fsnotify.Op) {
+	relevant := fsnotify.Op(0)
+	add := func() {
+		for name, op := range changed {
+			if w.isWatched(name) {
+				relevant |= op
+			}
+		}
+	}
+	add()
+	w.refresh()
+	add()
+	if relevant != 0 {
+		w.onReload("fsnotify:" + relevant.String())
+	}
+}
+
+func (w *Watcher) isWatched(path string) bool {
+	_, isFile := w.files[path]
+	_, isDirectory := w.dirs[path]
+	return isFile || isDirectory
+}
+
+// Close stops watching. It is safe to call more than once.
 func (w *Watcher) Close() error {
 	if w == nil {
 		return nil
 	}
-
-	var closeErr error
-	w.closeOnce.Do(func() {
-		closeErr = w.watcher.Close()
-	})
-	return closeErr
+	var err error
+	w.closeOnce.Do(func() { err = w.watcher.Close() })
+	return err
 }
 
-func (w *Watcher) isRelevant(event fsnotify.Event) bool {
-	if event.Name == "" || !isConfigWatchOp(event.Op) {
-		return false
+func (w *Watcher) refresh() {
+	if err := w.refreshFiles(); err != nil {
+		w.onError(err)
 	}
-
-	cleanName := filepath.Clean(event.Name)
-	if _, exists := w.files[cleanName]; !exists {
-		if _, dirExists := w.dirs[cleanName]; !dirExists {
-			return false
-		}
-	}
-	return true
 }
 
-func (w *Watcher) shouldRefreshForUnknownEvent(event fsnotify.Event) bool {
-	if event.Name == "" || !isConfigWatchOp(event.Op) {
-		return false
-	}
-	_, exists := w.dirs[filepath.Dir(filepath.Clean(event.Name))]
-	return exists
-}
-
-func isConfigWatchOp(op fsnotify.Op) bool {
-	return op&(fsnotify.Write|fsnotify.Create|fsnotify.Rename|fsnotify.Remove|fsnotify.Chmod) != 0
-}
-
+// refreshFiles follows the current imports. Directories are watched next to the
+// files because editors and Kubernetes replace files instead of writing them.
 func (w *Watcher) refreshFiles() error {
-	files, err := ConfigFiles(w.root)
+	paths, err := ConfigFiles(w.root)
 	if err != nil {
 		return err
 	}
-
-	nextFiles := make(map[string]struct{}, len(files))
-	for _, file := range files {
-		cleanFile := filepath.Clean(file)
-		nextFiles[cleanFile] = struct{}{}
-
-		dir := filepath.Dir(cleanFile)
-		if _, exists := w.dirs[dir]; !exists {
-			if err := w.watcher.Add(dir); err != nil {
-				return fmt.Errorf("watch config directory %s: %w", dir, err)
-			}
-			w.dirs[dir] = struct{}{}
+	files := make(map[string]struct{}, len(paths))
+	for _, path := range paths {
+		files[path] = struct{}{}
+		if err := w.watch(filepath.Dir(path), w.dirs); err != nil {
+			return err
 		}
-		if _, exists := w.fileWatches[cleanFile]; !exists {
-			if err := w.watcher.Add(cleanFile); err != nil {
-				return fmt.Errorf("watch config file %s: %w", cleanFile, err)
-			}
-			w.fileWatches[cleanFile] = struct{}{}
+		if err := w.watch(path, w.fileWatches); err != nil {
+			return err
 		}
 	}
+	w.files = files
+	return nil
+}
 
-	w.files = nextFiles
+func (w *Watcher) watch(path string, watched map[string]struct{}) error {
+	if _, exists := watched[path]; exists {
+		return nil
+	}
+	if err := w.watcher.Add(path); err != nil {
+		return fmt.Errorf("watch config path %s: %w", path, err)
+	}
+	watched[path] = struct{}{}
 	return nil
 }

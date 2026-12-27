@@ -1,0 +1,70 @@
+# For scripts/ci/production-smoke.sh: the production image and configuration, but with services
+# without TLS. Do not deploy this.
+
+services:
+  polaris:
+    build:
+      context: .
+      dockerfile: deployments/Dockerfile
+    ports:
+      - "127.0.0.1:${PRODUCTION_SMOKE_PORT:-18082}:8080"
+    volumes:
+      - ./config/polaris.release-smoke.yaml:/etc/polaris/polaris.yaml:ro
+    environment:
+      POLARIS_API_KEY_PEPPER: smoke-only-api-key-pepper-0000000000
+      POLARIS_TOKEN_SIGNING_KEY: smoke-only-token-signing-key-000000
+      POLARIS_FILE_LIFECYCLE_KEY: smoke-only-file-lifecycle-key-000000
+      POLARIS_METRICS_LISTEN_ADDRESS: 127.0.0.1:9090
+      DATABASE_URL: postgres://polaris:polaris@postgres:5432/polaris?sslmode=disable
+      VALKEY_URL: redis://:polaris@valkey:6379/0
+      POLARIS_FILES_S3_ENDPOINT: http://seaweedfs:8333
+      POLARIS_FILES_S3_BUCKET: polaris
+      POLARIS_FILES_S3_REGION: us-east-1
+      POLARIS_FILES_S3_ACCESS_KEY_ID: polaris-smoke
+      POLARIS_FILES_S3_SECRET_ACCESS_KEY: polaris-smoke-s3-secret-000000000000
+      OPENAI_API_KEY: placeholder # no provider is called
+    depends_on:
+      postgres: { condition: service_healthy }
+      valkey: { condition: service_healthy }
+      seaweedfs: { condition: service_healthy }
+    read_only: true
+    tmpfs: ["/tmp:size=512m,mode=1777"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    stop_grace_period: 1m
+
+  postgres:
+    image: postgres:18.7-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
+    environment:
+      POSTGRES_USER: polaris
+      POSTGRES_PASSWORD: polaris
+      POSTGRES_DB: polaris
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U polaris -d polaris"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  valkey:
+    image: valkey/valkey:9.2.2-alpine@sha256:63acba13b60aa26caba528dd1db935fc635607daf043cd49f76162187059784c
+    command: ["valkey-server", "--save", "", "--appendonly", "no", "--requirepass", "polaris"]
+    healthcheck:
+      test: ["CMD-SHELL", "VALKEYCLI_AUTH=polaris valkey-cli ping | grep -q PONG"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  seaweedfs:
+    image: chrislusf/seaweedfs:4.58@sha256:f26673b1a6c7545d8b68f70513ebe07b71d2c5d1173357039e5b679bcb5ea168
+    command: ["mini", "-dir=/data"]
+    environment:
+      AWS_ACCESS_KEY_ID: polaris-smoke
+      AWS_SECRET_ACCESS_KEY: polaris-smoke-s3-secret-000000000000
+      S3_BUCKET: polaris
+    healthcheck:
+      # Without credentials it refuses, but it answers.
+      test: ["CMD-SHELL", "curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8333/ | grep -Eq '200|403'"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+      start_period: 5s

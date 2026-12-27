@@ -42,6 +42,28 @@ func TestShedMiddlewareRejectsOverCap(t *testing.T) {
 	}
 }
 
+func TestShedMiddlewareNeverRejectsLiveness(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	mgr := reliability.NewManager(reliability.Config{Shed: reliability.ShedConfig{Enabled: true, GlobalMaxInflight: 1}}, nil)
+	release, ok := mgr.AdmitGlobal()
+	if !ok {
+		t.Fatal("failed to acquire the only slot")
+	}
+	defer release()
+
+	r := gin.New()
+	r.Use(Shed(mgr))
+	r.GET("/health", func(c *gin.Context) { c.Status(http.StatusOK) })
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/health", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("liveness status under saturation = %d, want 200", w.Code)
+	}
+	if _, admitted := mgr.AdmitGlobal(); admitted {
+		t.Fatal("the liveness request gave up a slot that it never had")
+	}
+}
+
 func TestShedMiddlewareDisabledByDefault(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	mgr := reliability.NewManager(reliability.Config{}, nil) // shed disabled
@@ -49,7 +71,7 @@ func TestShedMiddlewareDisabledByDefault(t *testing.T) {
 	r.Use(Shed(mgr))
 	r.GET("/x", func(c *gin.Context) { c.Status(http.StatusOK) })
 
-	for i := 0; i < 20; i++ {
+	for i := range 20 {
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/x", nil))
 		if w.Code != http.StatusOK {

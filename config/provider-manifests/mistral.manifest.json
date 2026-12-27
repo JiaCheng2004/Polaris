@@ -1,0 +1,17 @@
+{
+  "format_version": 1,
+  "manifest": {
+    "provider_id": "mistral",
+    "distribution_tier": "experimental",
+    "adapter_revision": "unverified-pre1",
+    "surfaces": [{
+      "name": "chat_completions",
+      "upstream_revision": "unverified",
+      "stability": "preview",
+      "operations": [
+        {"key":"interactions.text.unary","models":{"family":"mistral-chat-models"},"features":[{"feature":"text","mode":"native"}],"certification":{"status":"quarantined"}},
+        {"key":"interactions.text.stream","models":{"family":"mistral-chat-models"},"features":[{"feature":"text","mode":"native"},{"feature":"streaming","mode":"native"}],"certification":{"status":"quarantined"}}
+      ]
+    }]
+  }
+}

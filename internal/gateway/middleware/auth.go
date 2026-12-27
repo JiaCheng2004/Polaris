@@ -2,17 +2,18 @@ package middleware
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/JiaCheng2004/Polaris/internal/apierror"
 	"github.com/JiaCheng2004/Polaris/internal/config"
 	"github.com/JiaCheng2004/Polaris/internal/gateway/httputil"
 	gwruntime "github.com/JiaCheng2004/Polaris/internal/gateway/runtime"
+	"github.com/JiaCheng2004/Polaris/internal/identity"
 	"github.com/JiaCheng2004/Polaris/internal/modality"
 	"github.com/JiaCheng2004/Polaris/internal/obs"
 	"github.com/JiaCheng2004/Polaris/internal/store"
@@ -20,436 +21,370 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 )
 
-const (
-	anonymousKeyID = "anonymous"
-	authCacheTTL   = 60 * time.Second
+const authCacheTTL = 60 * time.Second
+
+// ProjectAuthenticator is the identity authority of the project mode.
+type ProjectAuthenticator interface {
+	Authenticate(context.Context, string) (identity.Principal, error)
+	RecordCredentialUsed(context.Context, identity.Principal) error
+}
+
+// EvaluationAuthStore holds the keys of the multi-user and virtual-key modes.
+// The project mode never reads it, so production can do without one.
+type EvaluationAuthStore interface {
+	GetAPIKeyByHash(context.Context, string) (*store.APIKey, error)
+	UpdateAPIKeyLastUsed(context.Context, string, time.Time) error
+	GetVirtualKeyByHash(context.Context, string) (*store.VirtualKey, error)
+	UpdateVirtualKeyLastUsed(context.Context, string, time.Time) error
+	ListPolicies(context.Context, string) ([]store.Policy, error)
+}
+
+// APIKeyCache and VirtualKeyCache remember keys by the hash of their secret.
+type (
+	APIKeyCache     = store.TTLCache[store.APIKey]
+	VirtualKeyCache = store.TTLCache[store.VirtualKey]
 )
 
-func Auth(holder *gwruntime.Holder, appStore store.Store, keyCache *APIKeyCache, virtualKeyCache *VirtualKeyCache, logger *slog.Logger) gin.HandlerFunc {
+func NewAPIKeyCache(ttl time.Duration) *APIKeyCache { return store.NewTTLCache[store.APIKey](ttl) }
+
+func NewVirtualKeyCache(ttl time.Duration) *VirtualKeyCache {
+	return store.NewTTLCache[store.VirtualKey](ttl)
+}
+
+type authenticator struct {
+	projects    ProjectAuthenticator
+	store       EvaluationAuthStore
+	keys        *APIKeyCache
+	virtualKeys *VirtualKeyCache
+	policies    *store.TTLCache[projectPolicies]
+	logger      *slog.Logger
+}
+
+// Auth establishes who sends a request, in the way that auth.mode asks for.
+func Auth(holder *gwruntime.Holder, evaluation EvaluationAuthStore, keys *APIKeyCache, virtualKeys *VirtualKeyCache, logger *slog.Logger, projects ProjectAuthenticator) gin.HandlerFunc {
+	authenticate := Authenticator(holder, evaluation, keys, virtualKeys, logger, projects)
+	return httputil.Handle(func(c *gin.Context) error {
+		auth, err := authenticate(c)
+		if err != nil {
+			return err
+		}
+		SetAuthContext(c, auth)
+		c.Next()
+		return nil
+	})
+}
+
+// Authenticate says who has sent a request.
+type Authenticate func(*gin.Context) (AuthContext, error)
+
+// Authenticator returns the authentication of the configured mode.
+func Authenticator(holder *gwruntime.Holder, evaluation EvaluationAuthStore, keys *APIKeyCache, virtualKeys *VirtualKeyCache, logger *slog.Logger, projects ProjectAuthenticator) Authenticate {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	if keyCache == nil {
-		keyCache = NewAPIKeyCache(authCacheTTL)
+	if keys == nil {
+		keys = NewAPIKeyCache(authCacheTTL)
 	}
-	if virtualKeyCache == nil {
-		virtualKeyCache = NewVirtualKeyCache(authCacheTTL)
+	if virtualKeys == nil {
+		virtualKeys = NewVirtualKeyCache(authCacheTTL)
 	}
-	externalAuthCache := newExternalAuthCache()
-	policyCache := store.NewTTLCache[ProjectPolicies](controlPlaneCacheTTL)
-
-	return func(c *gin.Context) {
+	a := &authenticator{
+		projects:    projects,
+		store:       evaluation,
+		keys:        keys,
+		virtualKeys: virtualKeys,
+		policies:    store.NewTTLCache[projectPolicies](controlPlaneCacheTTL),
+		logger:      logger,
+	}
+	return func(c *gin.Context) (AuthContext, error) {
 		snapshot := RuntimeSnapshot(c, holder)
-		if snapshot == nil || snapshot.Config == nil {
-			httputil.WriteError(c, httputil.NewError(http.StatusInternalServerError, "internal_error", "runtime_unavailable", "", "Runtime configuration is unavailable."))
-			return
+		if snapshot == nil {
+			return AuthContext{}, runtimeUnavailable()
 		}
-		cfg := snapshot.Config
-		ctx, span := obs.StartInternalSpan(c.Request.Context(), "auth.lookup", attribute.String("polaris.auth_mode", string(cfg.Auth.Mode)))
-		defer span.End()
-		c.Request = c.Request.WithContext(ctx)
-
-		switch cfg.Auth.Mode {
-		case config.AuthModeNone:
-			SetAuthContext(c, AuthContext{
-				KeyID:         anonymousKeyID,
-				AllowedModels: []string{"*"},
-				Mode:          string(config.AuthModeNone),
-				TokenSource:   "anonymous",
-			})
-			span.SetAttributes(attribute.String("polaris.auth_source", "anonymous"))
-			c.Next()
-			return
-		case config.AuthModeStatic:
-			rawKey, ok := bearerToken(c.GetHeader("Authorization"))
-			if !ok {
-				httputil.WriteError(c, httputil.NewError(http.StatusUnauthorized, "authentication_error", "missing_api_key", "", "Missing Authorization bearer token."))
-				return
-			}
-
-			keyHash := HashAPIKey(rawKey)
-			key, ok := snapshot.StaticKeys[keyHash]
-			if !ok {
-				httputil.WriteError(c, httputil.NewError(http.StatusUnauthorized, "authentication_error", "invalid_api_key", "", "Invalid API key."))
-				return
-			}
-
-			allowedModels := key.AllowedModels
-			if len(allowedModels) == 0 {
-				allowedModels = []string{"*"}
-			}
-
-			SetAuthContext(c, AuthContext{
-				KeyID:             key.Name,
-				KeyPrefix:         keyPrefix(rawKey),
-				RateLimit:         key.RateLimit,
-				AllowedModels:     allowedModels,
-				AllowedModalities: allModalities(),
-				Mode:              string(config.AuthModeStatic),
-				TokenSource:       "static",
-			})
-			span.SetAttributes(attribute.String("polaris.auth_source", "static"))
-			c.Next()
-			return
-		case config.AuthModeExternal:
-			auth, err := authenticateExternalSignedHeaders(c.Request, cfg.Auth.External, time.Now().UTC(), externalAuthCache)
-			if err != nil {
-				writeExternalAuthError(c, err)
-				return
-			}
-
-			SetAuthContext(c, auth)
-			span.SetAttributes(
-				attribute.String("polaris.auth_source", "external"),
-				attribute.String("polaris.project_id", auth.ProjectID),
-				attribute.String("polaris.key_id", auth.KeyID),
-			)
-			c.Next()
-			return
-		case config.AuthModeVirtualKeys:
-			rawKey, ok := bearerToken(c.GetHeader("Authorization"))
-			if !ok {
-				httputil.WriteError(c, httputil.NewError(http.StatusUnauthorized, "authentication_error", "missing_api_key", "", "Missing Authorization bearer token."))
-				return
-			}
-			if appStore == nil {
-				httputil.WriteError(c, httputil.NewError(http.StatusInternalServerError, "internal_error", "store_unavailable", "", "Virtual key store is unavailable."))
-				return
-			}
-			if isControlPlaneRequest(c) && matchesStoredKeyHash(cfg.Auth.BootstrapAdminKeyHash, rawKey) {
-				SetAuthContext(c, AuthContext{
-					KeyID:             "bootstrap-admin",
-					VirtualKeyID:      "bootstrap-admin",
-					KeyPrefix:         keyPrefix(rawKey),
-					AllowedModels:     []string{"*"},
-					AllowedModalities: allModalities(),
-					IsAdmin:           true,
-					Mode:              string(config.AuthModeVirtualKeys),
-					TokenSource:       "bootstrap_admin",
-				})
-				span.SetAttributes(attribute.String("polaris.auth_source", "bootstrap_admin"))
-				c.Next()
-				return
-			}
-
-			keyHash := HashAPIKey(rawKey)
-			virtualKey, err := loadVirtualKey(c.Request.Context(), appStore, virtualKeyCache, keyHash)
-			if err != nil {
-				if errors.Is(err, store.ErrNotFound) {
-					httputil.WriteError(c, httputil.NewError(http.StatusUnauthorized, "authentication_error", "invalid_api_key", "", "Invalid API key."))
-					return
-				}
-				logger.Error("virtual-key auth lookup failed", "request_id", GetRequestID(c), "error", err)
-				httputil.WriteError(c, httputil.NewError(http.StatusInternalServerError, "internal_error", "auth_lookup_failed", "", "Unable to validate API key."))
-				return
-			}
-			if virtualKey.IsRevoked {
-				virtualKeyCache.Delete(keyHash)
-				httputil.WriteError(c, httputil.NewError(http.StatusUnauthorized, "authentication_error", "key_revoked", "", "API key has been revoked."))
-				return
-			}
-			if virtualKey.ExpiresAt != nil && time.Now().UTC().After(virtualKey.ExpiresAt.UTC()) {
-				virtualKeyCache.Delete(keyHash)
-				httputil.WriteError(c, httputil.NewError(http.StatusUnauthorized, "authentication_error", "key_expired", "", "API key has expired."))
-				return
-			}
-
-			allowedModels := virtualKey.AllowedModels
-			if len(allowedModels) == 0 {
-				allowedModels = []string{"*"}
-			}
-			allowedModalities := virtualKey.AllowedModalities
-			if len(allowedModalities) == 0 {
-				allowedModalities = allModalities()
-			}
-			policyModels, policyModalities, policyToolsets, policyBindings, err := aggregateProjectPolicies(c.Request.Context(), appStore, virtualKey.ProjectID, policyCache)
-			if err != nil {
-				logger.Warn("project policy lookup failed", "project_id", virtualKey.ProjectID, "error", err)
-			}
-
-			SetAuthContext(c, AuthContext{
-				ProjectID:          virtualKey.ProjectID,
-				VirtualKeyID:       virtualKey.ID,
-				KeyID:              virtualKey.ID,
-				KeyPrefix:          virtualKey.KeyPrefix,
-				RateLimit:          virtualKey.RateLimit,
-				AllowedModels:      allowedModels,
-				AllowedModalities:  allowedModalities,
-				AllowedToolsets:    append([]string(nil), virtualKey.AllowedToolsets...),
-				AllowedMCPBindings: append([]string(nil), virtualKey.AllowedMCP...),
-				PolicyModels:       policyModels,
-				PolicyModalities:   policyModalities,
-				PolicyToolsets:     policyToolsets,
-				PolicyMCPBindings:  policyBindings,
-				IsAdmin:            virtualKey.IsAdmin,
-				Mode:               string(config.AuthModeVirtualKeys),
-				TokenSource:        "virtual_key",
-			})
-			span.SetAttributes(
-				attribute.String("polaris.auth_source", "virtual_key"),
-				attribute.String("polaris.project_id", virtualKey.ProjectID),
-				attribute.String("polaris.virtual_key_id", virtualKey.ID),
-			)
-			touchVirtualKeyLastUsed(appStore, logger, virtualKey.ID)
-			c.Next()
-			return
-		case config.AuthModeMultiUser:
-			rawKey, ok := bearerToken(c.GetHeader("Authorization"))
-			if !ok {
-				httputil.WriteError(c, httputil.NewError(http.StatusUnauthorized, "authentication_error", "missing_api_key", "", "Missing Authorization bearer token."))
-				return
-			}
-			if appStore == nil {
-				httputil.WriteError(c, httputil.NewError(http.StatusInternalServerError, "internal_error", "store_unavailable", "", "API key store is unavailable."))
-				return
-			}
-
-			keyHash := HashAPIKey(rawKey)
-			key, err := loadAPIKey(c.Request.Context(), appStore, keyCache, keyHash)
-			if err != nil {
-				if errors.Is(err, store.ErrNotFound) {
-					httputil.WriteError(c, httputil.NewError(http.StatusUnauthorized, "authentication_error", "invalid_api_key", "", "Invalid API key."))
-					return
-				}
-				logger.Error("multi-user auth lookup failed", "request_id", GetRequestID(c), "error", err)
-				httputil.WriteError(c, httputil.NewError(http.StatusInternalServerError, "internal_error", "auth_lookup_failed", "", "Unable to validate API key."))
-				return
-			}
-
-			if key.IsRevoked {
-				keyCache.Delete(keyHash)
-				httputil.WriteError(c, httputil.NewError(http.StatusUnauthorized, "authentication_error", "key_revoked", "", "API key has been revoked."))
-				return
-			}
-			if key.ExpiresAt != nil && time.Now().UTC().After(key.ExpiresAt.UTC()) {
-				keyCache.Delete(keyHash)
-				httputil.WriteError(c, httputil.NewError(http.StatusUnauthorized, "authentication_error", "key_expired", "", "API key has expired."))
-				return
-			}
-
-			allowedModels := key.AllowedModels
-			if len(allowedModels) == 0 {
-				allowedModels = []string{"*"}
-			}
-			prefix := key.KeyPrefix
-			if prefix == "" {
-				prefix = keyPrefix(rawKey)
-			}
-
-			SetAuthContext(c, AuthContext{
-				KeyID:             key.ID,
-				OwnerID:           key.OwnerID,
-				KeyPrefix:         prefix,
-				RateLimit:         key.RateLimit,
-				AllowedModels:     allowedModels,
-				AllowedModalities: allModalities(),
-				IsAdmin:           key.IsAdmin,
-				Mode:              string(config.AuthModeMultiUser),
-				TokenSource:       "api_key",
-			})
-			span.SetAttributes(attribute.String("polaris.auth_source", "api_key"))
-
-			touchLastUsed(appStore, logger, key.ID)
-			c.Next()
-			return
-		default:
-			logger.Error("unsupported auth mode in runtime kernel", "mode", cfg.Auth.Mode)
-			httputil.WriteError(c, httputil.NewError(http.StatusInternalServerError, "internal_error", "unsupported_auth_mode", "", "Configured auth mode is not supported by this runtime build."))
-			return
-		}
+		return a.authenticate(c, snapshot)
 	}
 }
 
-func HashAPIKey(raw string) string {
-	sum := sha256.Sum256([]byte(raw))
-	return "sha256:" + hex.EncodeToString(sum[:])
+func (a *authenticator) authenticate(c *gin.Context, snapshot *gwruntime.Snapshot) (auth AuthContext, err error) {
+	cfg := snapshot.Config.Auth
+	ctx, span := obs.StartInternalSpan(c.Request.Context(), "auth.lookup", attribute.String("polaris.auth_mode", string(cfg.Mode)))
+	defer span.End()
+
+	switch cfg.Mode {
+	case config.AuthModeNone:
+		if err = guardKeyless(c.Request, snapshot.Config.Server); err == nil {
+			auth = AuthContext{KeyID: "anonymous", TokenSource: "anonymous", AllowedModels: everything(), AllowedToolsets: everything(), AllowedMCPBindings: everything()}
+		}
+	case config.AuthModeExternal:
+		auth, err = externalCaller(c.Request, cfg.External, time.Now())
+	default:
+		var key string
+		if key, err = bearerToken(c); err == nil {
+			auth, err = a.authenticateKey(ctx, key, snapshot, isControlPlaneRequest(c))
+		}
+	}
+	if err != nil {
+		obs.RecordSpanError(span, err)
+		return AuthContext{}, err
+	}
+	auth.Mode = string(cfg.Mode)
+	span.SetAttributes(
+		attribute.String("polaris.auth_source", auth.TokenSource),
+		attribute.String("polaris.project_id", auth.ProjectID),
+		attribute.String("polaris.key_id", auth.KeyID),
+	)
+	return auth, nil
 }
 
-func ModelAllowed(patterns []string, candidate string) bool {
+func (a *authenticator) authenticateKey(ctx context.Context, key string, snapshot *gwruntime.Snapshot, controlPlane bool) (AuthContext, error) {
+	cfg := snapshot.Config.Auth
+	switch cfg.Mode {
+	case config.AuthModeProject:
+		return a.projectKey(ctx, key)
+	case config.AuthModeStatic:
+		return staticKey(snapshot, key)
+	case config.AuthModeMultiUser:
+		return a.apiKey(ctx, key)
+	case config.AuthModeVirtualKeys:
+		if controlPlane && matchesStoredKeyHash(cfg.BootstrapAdminKeyHash, key) {
+			return bootstrapAdmin(key), nil
+		}
+		return a.virtualKey(ctx, key)
+	default:
+		a.logger.Error("unsupported auth mode", "mode", cfg.Mode)
+		return AuthContext{}, apierror.NewError(http.StatusInternalServerError, "internal_error", "unsupported_auth_mode", "", "Configured auth mode is not supported by this runtime build.")
+	}
+}
+
+func (a *authenticator) projectKey(ctx context.Context, key string) (AuthContext, error) {
+	if a.projects == nil {
+		return AuthContext{}, apierror.NewError(http.StatusServiceUnavailable, "internal_error", "project_auth_unavailable", "", "Project authentication is unavailable.")
+	}
+	principal, err := a.projects.Authenticate(ctx, key)
+	switch {
+	case errors.Is(err, identity.ErrCredentialRevoked):
+		return AuthContext{}, keyRevoked()
+	case errors.Is(err, identity.ErrCredentialExpired):
+		return AuthContext{}, keyExpired()
+	case errors.Is(err, identity.ErrInvalidAPIKey), errors.Is(err, identity.ErrCredentialNotFound):
+		return AuthContext{}, invalidKey()
+	case err != nil:
+		return AuthContext{}, a.lookupFailed(ctx, err)
+	}
+	a.touch("project credential", func(ctx context.Context) error {
+		return a.projects.RecordCredentialUsed(ctx, principal)
+	})
+	return AuthContext{
+		OrganizationID:     principal.OrganizationID,
+		ProjectID:          principal.ProjectID,
+		PrincipalID:        principal.ID,
+		PrincipalKind:      principal.Kind,
+		KeyID:              principal.CredentialID,
+		OwnerID:            principal.ID,
+		KeyPrefix:          projectKeyPrefix(key),
+		AllowedModels:      everything(),
+		AllowedModalities:  allModalities(),
+		AllowedToolsets:    everything(),
+		AllowedMCPBindings: everything(),
+		IsAdmin:            principal.Authorize(principal.ProjectID, identity.ActionProjectAdmin) == nil,
+		TokenSource:        principal.TokenSource,
+		Actions:            slices.Clone(principal.Actions),
+		Roles:              slices.Clone(principal.Roles),
+	}, nil
+}
+
+func staticKey(snapshot *gwruntime.Snapshot, key string) (AuthContext, error) {
+	configured, ok := snapshot.StaticKeys[HashAPIKey(key)]
+	if !ok {
+		return AuthContext{}, invalidKey()
+	}
+	return AuthContext{
+		KeyID:             configured.Name,
+		KeyPrefix:         keyPrefix(key),
+		RateLimit:         configured.RateLimit,
+		AllowedModels:     orEverything(configured.AllowedModels),
+		AllowedModalities: allModalities(),
+		TokenSource:       "static",
+	}, nil
+}
+
+func (a *authenticator) apiKey(ctx context.Context, key string) (AuthContext, error) {
+	if a.store == nil {
+		return AuthContext{}, storeUnavailable()
+	}
+	stored, err := cachedKey(ctx, a.keys, HashAPIKey(key), a.store.GetAPIKeyByHash)
+	if err != nil {
+		return AuthContext{}, a.refused(ctx, err)
+	}
+	if err := usable(stored.IsRevoked, stored.ExpiresAt); err != nil {
+		return AuthContext{}, err
+	}
+	a.touch("API key", func(ctx context.Context) error {
+		return a.store.UpdateAPIKeyLastUsed(ctx, stored.ID, time.Now().UTC())
+	})
+	prefix := stored.KeyPrefix
+	if prefix == "" {
+		prefix = keyPrefix(key)
+	}
+	auth := AuthContext{
+		KeyID:             stored.ID,
+		OwnerID:           stored.OwnerID,
+		KeyPrefix:         prefix,
+		RateLimit:         stored.RateLimit,
+		AllowedModels:     orEverything(stored.AllowedModels),
+		AllowedModalities: allModalities(),
+		IsAdmin:           stored.IsAdmin,
+		TokenSource:       "api_key",
+	}
+	if stored.IsAdmin {
+		// A key has to name the tools that it may use. These keys have no place for
+		// that, so nobody else could be kept away from any of them.
+		auth.AllowedToolsets, auth.AllowedMCPBindings = everything(), everything()
+	}
+	return auth, nil
+}
+
+func (a *authenticator) virtualKey(ctx context.Context, key string) (AuthContext, error) {
+	if a.store == nil {
+		return AuthContext{}, storeUnavailable()
+	}
+	stored, err := cachedKey(ctx, a.virtualKeys, HashAPIKey(key), a.store.GetVirtualKeyByHash)
+	if err != nil {
+		return AuthContext{}, a.refused(ctx, err)
+	}
+	if err := usable(stored.IsRevoked, stored.ExpiresAt); err != nil {
+		return AuthContext{}, err
+	}
+	policies, err := aggregateProjectPolicies(ctx, a.store, stored.ProjectID, a.policies)
+	switch {
+	case err == nil:
+	case errors.Is(ctx.Err(), context.Canceled):
+		return AuthContext{}, apierror.Disconnected(err)
+	default:
+		a.logger.ErrorContext(ctx, "project policy lookup failed", "project_id", stored.ProjectID, "error", err)
+		return AuthContext{}, apierror.NewError(http.StatusServiceUnavailable, "internal_error", "policy_authority_unavailable", "", "Project policies are temporarily unavailable.")
+	}
+	a.touch("virtual key", func(ctx context.Context) error {
+		return a.store.UpdateVirtualKeyLastUsed(ctx, stored.ID, time.Now().UTC())
+	})
+	return AuthContext{
+		ProjectID:          stored.ProjectID,
+		VirtualKeyID:       stored.ID,
+		KeyID:              stored.ID,
+		KeyPrefix:          stored.KeyPrefix,
+		RateLimit:          stored.RateLimit,
+		AllowedModels:      orEverything(stored.AllowedModels),
+		AllowedModalities:  orAllModalities(stored.AllowedModalities),
+		AllowedToolsets:    slices.Clone(stored.AllowedToolsets),
+		AllowedMCPBindings: slices.Clone(stored.AllowedMCP),
+		PolicyModels:       policies.models,
+		PolicyModalities:   policies.modalities,
+		PolicyToolsets:     policies.toolsets,
+		PolicyMCPBindings:  policies.bindings,
+		IsAdmin:            stored.IsAdmin,
+		TokenSource:        "virtual_key",
+	}, nil
+}
+
+// bootstrapAdmin serves the control plane until the first key exists.
+func bootstrapAdmin(key string) AuthContext {
+	return AuthContext{
+		KeyID:              "bootstrap-admin",
+		VirtualKeyID:       "bootstrap-admin",
+		KeyPrefix:          keyPrefix(key),
+		AllowedModels:      everything(),
+		AllowedModalities:  allModalities(),
+		AllowedToolsets:    everything(),
+		AllowedMCPBindings: everything(),
+		IsAdmin:            true,
+		TokenSource:        "bootstrap_admin",
+	}
+}
+
+// cachedKey caches revoked and expired keys, too, because clients that hold one
+// tend to go on using it.
+func cachedKey[K any](ctx context.Context, cache *store.TTLCache[K], hash string, load func(context.Context, string) (*K, error)) (K, error) {
+	return cache.Load(hash, func() (K, error) {
+		key, err := load(ctx, hash)
+		if err != nil {
+			var none K
+			return none, err
+		}
+		return *key, nil
+	})
+}
+
+func usable(revoked bool, expiresAt *time.Time) error {
+	if revoked {
+		return keyRevoked()
+	}
+	if expiresAt != nil && time.Now().After(*expiresAt) {
+		return keyExpired()
+	}
+	return nil
+}
+
+// refused tells an unknown key from a store that cannot be asked.
+func (a *authenticator) refused(ctx context.Context, err error) error {
+	if errors.Is(err, store.ErrNotFound) {
+		return invalidKey()
+	}
+	return a.lookupFailed(ctx, err)
+}
+
+func (a *authenticator) lookupFailed(ctx context.Context, err error) error {
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return apierror.Disconnected(err)
+	}
+	a.logger.ErrorContext(ctx, "API key lookup failed", "error", err)
+	return apierror.NewError(http.StatusServiceUnavailable, "internal_error", "auth_lookup_failed", "", "Unable to validate API key.")
+}
+
+func unauthenticated(code, message string) error {
+	return apierror.NewError(http.StatusUnauthorized, "authentication_error", code, "", message)
+}
+
+func invalidKey() error { return unauthenticated("invalid_api_key", "Invalid API key.") }
+func keyRevoked() error { return unauthenticated("key_revoked", "API key has been revoked.") }
+func keyExpired() error { return unauthenticated("key_expired", "API key has expired.") }
+
+func storeUnavailable() error {
+	return apierror.NewError(http.StatusServiceUnavailable, "internal_error", "store_unavailable", "", "API key store is unavailable.")
+}
+
+func runtimeUnavailable() error {
+	return apierror.NewError(http.StatusServiceUnavailable, "internal_error", "runtime_unavailable", "", "Runtime configuration is unavailable.")
+}
+
+func bearerToken(c *gin.Context) (string, error) {
+	token, ok := strings.CutPrefix(c.GetHeader("Authorization"), "Bearer ")
+	if token = strings.TrimSpace(token); !ok || token == "" {
+		return "", unauthenticated("missing_api_key", "Missing Authorization bearer token.")
+	}
+	return token, nil
+}
+
+func isControlPlaneRequest(c *gin.Context) bool {
+	return slices.ContainsFunc([]string{
+		"/v1/projects", "/v1/virtual_keys", "/v1/policies", "/v1/budgets", "/v1/tools",
+		"/v1/toolsets", "/v1/mcp/bindings", "/v1/admin", "/v1/keys",
+	}, func(prefix string) bool { return strings.HasPrefix(c.Request.URL.Path, prefix) })
+}
+
+func everything() []string { return []string{"*"} }
+
+func orEverything(patterns []string) []string {
 	if len(patterns) == 0 {
-		return false
+		return everything()
 	}
-	for _, pattern := range patterns {
-		if pattern == "*" {
-			return true
-		}
-		if wildcardMatch(pattern, candidate) {
-			return true
-		}
-	}
-	return false
+	return patterns
 }
 
-// wildcardMatch reports whether candidate matches a glob pattern in which '*'
-// matches any (possibly empty) run of characters and every other character is a
-// literal. It replaces per-request regex compilation on the auth hot path (B3)
-// with an allocation-free linear scan; the matching semantics are identical to
-// the previous anchored "^" + QuoteMeta(pattern with \*->.* ) + "$" regex.
-func wildcardMatch(pattern, candidate string) bool {
-	p, c := 0, 0
-	star, mark := -1, 0
-	for c < len(candidate) {
-		switch {
-		case p < len(pattern) && pattern[p] == candidate[c]:
-			p++
-			c++
-		case p < len(pattern) && pattern[p] == '*':
-			star = p
-			mark = c
-			p++
-		case star != -1:
-			p = star + 1
-			mark++
-			c = mark
-		default:
-			return false
-		}
+func orAllModalities(kinds []modality.Modality) []modality.Modality {
+	if len(kinds) == 0 {
+		return allModalities()
 	}
-	for p < len(pattern) && pattern[p] == '*' {
-		p++
-	}
-	return p == len(pattern)
-}
-
-func ScopeAllowed(primary []string, policy []string, candidate string) bool {
-	if candidate == "" {
-		return true
-	}
-	if len(primary) > 0 && !ModelAllowed(primary, candidate) {
-		return false
-	}
-	if len(policy) > 0 && !ModelAllowed(policy, candidate) {
-		return false
-	}
-	return true
-}
-
-func ModalityScopeAllowed(primary []modality.Modality, policy []modality.Modality, candidate modality.Modality) bool {
-	if !ModalityAllowed(primary, candidate) {
-		return false
-	}
-	if len(policy) > 0 && !ModalityAllowed(policy, candidate) {
-		return false
-	}
-	return true
-}
-
-func StringAllowed(values []string, candidate string) bool {
-	if candidate == "" {
-		return true
-	}
-	if len(values) == 0 {
-		return true
-	}
-	for _, value := range values {
-		if value == "*" || strings.EqualFold(strings.TrimSpace(value), strings.TrimSpace(candidate)) {
-			return true
-		}
-	}
-	return false
-}
-
-func StringScopeAllowed(primary []string, policy []string, candidate string) bool {
-	if !StringAllowed(primary, candidate) {
-		return false
-	}
-	if len(policy) > 0 && !StringAllowed(policy, candidate) {
-		return false
-	}
-	return true
-}
-
-func bearerToken(header string) (string, bool) {
-	if header == "" {
-		return "", false
-	}
-	const prefix = "Bearer "
-	if !strings.HasPrefix(header, prefix) {
-		return "", false
-	}
-	token := strings.TrimSpace(strings.TrimPrefix(header, prefix))
-	if token == "" {
-		return "", false
-	}
-	return token, true
-}
-
-func keyPrefix(raw string) string {
-	if len(raw) <= 8 {
-		return raw
-	}
-	return raw[:8]
-}
-
-func loadAPIKey(ctx context.Context, appStore store.Store, keyCache *APIKeyCache, keyHash string) (*store.APIKey, error) {
-	if cached, ok := keyCache.Get(keyHash); ok {
-		return cached, nil
-	}
-
-	key, err := appStore.GetAPIKeyByHash(ctx, keyHash)
-	if err != nil {
-		return nil, err
-	}
-	keyCache.Set(keyHash, key)
-	return key, nil
-}
-
-func loadVirtualKey(ctx context.Context, appStore store.Store, keyCache *VirtualKeyCache, keyHash string) (*store.VirtualKey, error) {
-	if cached, ok := keyCache.Get(keyHash); ok {
-		return cached, nil
-	}
-
-	key, err := appStore.GetVirtualKeyByHash(ctx, keyHash)
-	if err != nil {
-		return nil, err
-	}
-	keyCache.Set(keyHash, key)
-	return key, nil
-}
-
-func touchLastUsed(appStore store.Store, logger *slog.Logger, keyID string) {
-	if appStore == nil || keyID == "" {
-		return
-	}
-
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-
-		if err := appStore.UpdateAPIKeyLastUsed(ctx, keyID, time.Now().UTC()); err != nil && !errors.Is(err, store.ErrNotFound) {
-			logger.Warn("update api key last_used_at failed", "key_id", keyID, "error", err)
-		}
-	}()
-}
-
-func touchVirtualKeyLastUsed(appStore store.Store, logger *slog.Logger, keyID string) {
-	if appStore == nil || keyID == "" {
-		return
-	}
-
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-
-		if err := appStore.UpdateVirtualKeyLastUsed(ctx, keyID, time.Now().UTC()); err != nil && !errors.Is(err, store.ErrNotFound) {
-			logger.Warn("update virtual key last_used_at failed", "key_id", keyID, "error", err)
-		}
-	}()
-}
-
-func ModalityAllowed(allowed []modality.Modality, candidate modality.Modality) bool {
-	if candidate == "" {
-		return true
-	}
-	if len(allowed) == 0 {
-		return true
-	}
-	for _, value := range allowed {
-		if value == candidate {
-			return true
-		}
-	}
-	return false
+	return kinds
 }
 
 func allModalities() []modality.Modality {
@@ -460,125 +395,6 @@ func allModalities() []modality.Modality {
 		modality.ModalityVoice,
 		modality.ModalityVideo,
 		modality.ModalityAudio,
-		modality.ModalityInterpreting,
-		modality.ModalityMusic,
-		modality.ModalityTranslation,
-		modality.ModalityNotes,
-		modality.ModalityPodcast,
 		modality.ModalityFiles,
-		modality.ModalityBatch,
-	}
-}
-
-func aggregateProjectPolicies(ctx context.Context, appStore store.Store, projectID string, cache *store.TTLCache[ProjectPolicies]) ([]string, []modality.Modality, []string, []string, error) {
-	if appStore == nil || projectID == "" {
-		return nil, nil, nil, nil, nil
-	}
-	if cache != nil {
-		if cached, ok := cache.Get(projectID); ok {
-			return cached.Models, cached.Modalities, cached.Toolsets, cached.Bindings, nil
-		}
-	}
-	policies, err := appStore.ListPolicies(ctx, projectID)
-	if err != nil {
-		return nil, nil, nil, nil, err
-	}
-	if len(policies) == 0 {
-		if cache != nil {
-			cache.Set(projectID, ProjectPolicies{})
-		}
-		return nil, nil, nil, nil, nil
-	}
-	models := make(map[string]struct{})
-	modalitiesSet := make(map[modality.Modality]struct{})
-	toolsets := make(map[string]struct{})
-	bindings := make(map[string]struct{})
-	for _, policy := range policies {
-		for _, value := range policy.AllowedModels {
-			if trimmed := strings.TrimSpace(value); trimmed != "" {
-				models[trimmed] = struct{}{}
-			}
-		}
-		for _, value := range policy.AllowedModalities {
-			if value.Valid() {
-				modalitiesSet[value] = struct{}{}
-			}
-		}
-		for _, value := range policy.AllowedToolsets {
-			if trimmed := strings.TrimSpace(value); trimmed != "" {
-				toolsets[trimmed] = struct{}{}
-			}
-		}
-		for _, value := range policy.AllowedMCP {
-			if trimmed := strings.TrimSpace(value); trimmed != "" {
-				bindings[trimmed] = struct{}{}
-			}
-		}
-	}
-
-	result := ProjectPolicies{
-		Models:     mapKeys(models),
-		Modalities: mapModalityKeys(modalitiesSet),
-		Toolsets:   mapKeys(toolsets),
-		Bindings:   mapKeys(bindings),
-	}
-	if cache != nil {
-		cache.Set(projectID, result)
-	}
-	return result.Models, result.Modalities, result.Toolsets, result.Bindings, nil
-}
-
-func mapKeys(values map[string]struct{}) []string {
-	if len(values) == 0 {
-		return nil
-	}
-	out := make([]string, 0, len(values))
-	for value := range values {
-		out = append(out, value)
-	}
-	return out
-}
-
-func mapModalityKeys(values map[modality.Modality]struct{}) []modality.Modality {
-	if len(values) == 0 {
-		return nil
-	}
-	out := make([]modality.Modality, 0, len(values))
-	for value := range values {
-		out = append(out, value)
-	}
-	return out
-}
-
-func matchesStoredKeyHash(stored string, raw string) bool {
-	stored = strings.TrimSpace(stored)
-	raw = strings.TrimSpace(raw)
-	if stored == "" || raw == "" {
-		return false
-	}
-	if !strings.HasPrefix(stored, "sha256:") {
-		return false
-	}
-	return HashAPIKey(raw) == stored
-}
-
-func isControlPlaneRequest(c *gin.Context) bool {
-	path := c.FullPath()
-	if path == "" {
-		path = c.Request.URL.Path
-	}
-	switch {
-	case strings.HasPrefix(path, "/v1/projects"),
-		strings.HasPrefix(path, "/v1/virtual_keys"),
-		strings.HasPrefix(path, "/v1/policies"),
-		strings.HasPrefix(path, "/v1/budgets"),
-		strings.HasPrefix(path, "/v1/tools"),
-		strings.HasPrefix(path, "/v1/toolsets"),
-		strings.HasPrefix(path, "/v1/mcp/bindings"),
-		strings.HasPrefix(path, "/v1/admin"),
-		strings.HasPrefix(path, "/v1/keys"):
-		return true
-	default:
-		return false
 	}
 }

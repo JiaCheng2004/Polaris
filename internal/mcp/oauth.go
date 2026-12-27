@@ -2,19 +2,17 @@ package mcp
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rsa"
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
-	"io"
-	"math/big"
 	"net/http"
+	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/JiaCheng2004/Polaris/internal/jsonstrict"
+	"github.com/JiaCheng2004/Polaris/internal/transport"
 	"github.com/golang-jwt/jwt/v5"
 )
 
@@ -28,82 +26,131 @@ type OAuthConfig struct {
 	JWKSCacheTTL         time.Duration
 }
 
-// Claims are the validated token claims relevant to MCP authorization.
+// Claims are the validated token claims relevant to MCP authorization. Only issuer and
+// subject together name a user.
 type Claims struct {
-	Subject string
 	Issuer  string
+	Subject string
 	Scopes  []string
 }
 
-// HasScope reports whether the token carries scope.
-func (c Claims) HasScope(scope string) bool {
-	for _, s := range c.Scopes {
-		if s == scope {
-			return true
-		}
-	}
-	return false
-}
-
-// ResourceServer validates bearer JWTs against the configured authorization
-// servers' JWKS (fetched, cached, and rotated with a stale-grace fallback) and
-// serves RFC 9728 protected-resource metadata. Downstream tokens are never
-// forwarded upstream.
+// ResourceServer validates bearer JWTs with the keys of the configured authorization
+// servers, and describes itself to clients with the metadata of RFC 9728. The tokens are
+// never passed on to upstream servers.
 type ResourceServer struct {
-	cfg  OAuthConfig
-	http *http.Client
-	now  func() time.Time
+	cfg      OAuthConfig
+	endpoint string // the address of /mcp for clients
+	metadata string // and that of its metadata
+	http     *http.Client
+	grace    time.Duration
 
 	mu   sync.Mutex
-	jwks map[string]jwksEntry // issuer -> cached keys
+	keys map[string]*issuerKeys
 }
 
-type jwksEntry struct {
-	keys    map[string]any // kid -> *rsa.PublicKey | *ecdsa.PublicKey
-	expires time.Time
-}
+// ScopeAll is the scope that permits every tool.
+const ScopeAll = "mcp"
 
-// NewResourceServer builds a resource server. A nil client uses a 10s default.
+const maxMCPJWTBytes = 16 << 10
+
+// NewResourceServer builds a resource server. A nil client stands for a default one.
 func NewResourceServer(cfg OAuthConfig, httpClient *http.Client) *ResourceServer {
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 10 * time.Second}
+		httpClient = &http.Client{}
 	}
+	// Discovery and JWKS endpoints are issuer-bound security metadata. Following
+	// redirects would let a compromised endpoint move the fetch to an unrelated
+	// origin (or an internal address) and makes issuer validation ambiguous. Clone
+	// caller-owned clients and enforce an exact endpoint request regardless of a
+	// permissive caller redirect policy.
+	clone := *httpClient
+	clone.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	httpClient = &clone
+	httpClient = transport.WrapHTTPClient(httpClient)
 	if cfg.JWKSCacheTTL <= 0 {
 		cfg.JWKSCacheTTL = time.Hour
 	}
-	return &ResourceServer{cfg: cfg, http: httpClient, now: time.Now, jwks: map[string]jwksEntry{}}
+	endpoint, metadata := addresses(cfg.ResourceURI)
+	return &ResourceServer{
+		cfg: cfg, endpoint: endpoint, metadata: metadata, http: httpClient,
+		grace: min(cfg.JWKSCacheTTL, maxKeysGrace), keys: map[string]*issuerKeys{},
+	}
 }
 
-// ProtectedResourceMetadata is the RFC 9728 document served at
-// /.well-known/oauth-protected-resource.
-func (rs *ResourceServer) ProtectedResourceMetadata() map[string]any {
+// MetadataPath is where the gateway has the metadata of /mcp. That of a binding is below it,
+// at MetadataPath + "/mcp/" and the ID of the binding.
+const MetadataPath = "/.well-known/oauth-protected-resource"
+
+// addresses returns by which addresses clients know /mcp and its metadata. The resource is
+// usually /mcp or one binding below it, but a proxy can give it another name.
+func addresses(resource string) (endpoint, metadata string) {
+	scheme, rest, _ := strings.Cut(strings.TrimRight(resource, "/"), "://")
+	host, path, below := strings.Cut(rest, "/")
+	if below {
+		path = "/" + path
+	}
+	parent := func(path string) string { return path[:max(strings.LastIndex(path, "/"), 0)] }
+	if above := parent(path); !strings.HasSuffix(path, "/mcp") && strings.HasSuffix(above, "/mcp") {
+		path = above
+	}
+	return scheme + "://" + host + path, scheme + "://" + host + parent(path) + MetadataPath
+}
+
+// resource returns the address that names what a request is for: a binding, or everything if
+// there is no ID.
+func (rs *ResourceServer) resource(binding string) string {
+	if binding == "" {
+		return rs.cfg.ResourceURI
+	}
+	return rs.endpoint + "/" + url.PathEscape(binding)
+}
+
+// MetadataURL returns the address of the metadata for a binding, or for everything if there
+// is no ID.
+func (rs *ResourceServer) MetadataURL(binding string) string {
+	if binding == "" {
+		return rs.metadata
+	}
+	return rs.metadata + "/mcp/" + url.PathEscape(binding)
+}
+
+// ProtectedResourceMetadata is the RFC 9728 document for a binding, or for everything if
+// there is no ID. Clients must not use it if it names another address than the one that they
+// have called.
+func (rs *ResourceServer) ProtectedResourceMetadata(binding string) map[string]any {
 	return map[string]any{
-		"resource":                 rs.cfg.ResourceURI,
+		"resource":                 rs.resource(binding),
 		"authorization_servers":    rs.cfg.AuthorizationServers,
+		"scopes_supported":         []string{ScopeAll},
 		"bearer_methods_supported": []string{"header"},
 	}
 }
 
-// Challenge is the WWW-Authenticate value for a 401 pointing at the metadata.
-func (rs *ResourceServer) Challenge(metadataURL string) string {
-	return fmt.Sprintf(`Bearer resource_metadata="%s"`, metadataURL)
-}
-
 // ValidateToken parses and verifies a bearer JWT and returns its claims. It
-// enforces the signing algorithm allow-list, an allowed issuer, aud == resource
-// URI, and a required expiry.
-func (rs *ResourceServer) ValidateToken(ctx context.Context, tokenString string) (Claims, error) {
+// enforces the signing algorithm allow-list, an allowed issuer, and a required expiry.
+// The audience has to be the configured resource or the binding that the request is for,
+// if any.
+func (rs *ResourceServer) ValidateToken(ctx context.Context, tokenString, binding string) (Claims, error) {
+	if len(tokenString) < 20 || len(tokenString) > maxMCPJWTBytes {
+		return Claims{}, fmt.Errorf("token size is invalid")
+	}
+	if err := validateJWTEnvelope(tokenString); err != nil {
+		return Claims{}, err
+	}
 	keyfunc := func(token *jwt.Token) (any, error) {
 		iss, err := token.Claims.GetIssuer()
 		if err != nil || !rs.issuerAllowed(iss) {
 			return nil, fmt.Errorf("issuer not allowed")
 		}
 		kid, _ := token.Header["kid"].(string)
-		return rs.publicKey(ctx, iss, kid)
+		if strings.TrimSpace(kid) == "" {
+			return nil, fmt.Errorf("key id is required")
+		}
+		return rs.publicKey(ctx, iss, kid, token.Method.Alg())
 	}
 	token, err := jwt.Parse(tokenString, keyfunc,
 		jwt.WithValidMethods(validSigningMethods),
-		jwt.WithAudience(rs.cfg.ResourceURI),
+		jwt.WithAudience(rs.cfg.ResourceURI, rs.resource(binding)),
 		jwt.WithExpirationRequired(),
 	)
 	if err != nil {
@@ -113,192 +160,53 @@ func (rs *ResourceServer) ValidateToken(ctx context.Context, tokenString string)
 	if !ok {
 		return Claims{}, fmt.Errorf("unexpected claims type")
 	}
-	iss, _ := claims.GetIssuer()
 	sub, _ := claims.GetSubject()
-	return Claims{Subject: sub, Issuer: iss, Scopes: parseScopes(claims["scope"])}, nil
+	if strings.TrimSpace(sub) == "" {
+		return Claims{}, fmt.Errorf("subject claim is required")
+	}
+	iss, _ := claims.GetIssuer()
+	return Claims{Issuer: iss, Subject: sub, Scopes: parseScopes(claims["scope"])}, nil
 }
 
-func (rs *ResourceServer) issuerAllowed(iss string) bool {
-	for _, a := range rs.cfg.AuthorizationServers {
-		if strings.TrimRight(a, "/") == strings.TrimRight(iss, "/") {
-			return true
-		}
+func validateJWTEnvelope(tokenString string) error {
+	parts := strings.Split(tokenString, ".")
+	if len(parts) != 3 || parts[0] == "" || parts[1] == "" || parts[2] == "" {
+		return fmt.Errorf("token must use compact JWT serialization")
 	}
-	return false
-}
-
-func (rs *ResourceServer) publicKey(ctx context.Context, iss, kid string) (any, error) {
-	if key := rs.cachedKey(iss, kid, false); key != nil {
-		return key, nil
-	}
-	// Cache miss or rotation: refresh once.
-	if err := rs.refresh(ctx, iss); err != nil {
-		// Stale-grace: fall back to any cached key we still hold.
-		if key := rs.cachedKey(iss, kid, true); key != nil {
-			return key, nil
-		}
-		return nil, err
-	}
-	if key := rs.cachedKey(iss, kid, true); key != nil {
-		return key, nil
-	}
-	return nil, fmt.Errorf("unknown key id")
-}
-
-// cachedKey returns a cached key; when ignoreExpiry is false, an expired entry is
-// treated as a miss (forcing a refresh).
-func (rs *ResourceServer) cachedKey(iss, kid string, ignoreExpiry bool) any {
-	rs.mu.Lock()
-	defer rs.mu.Unlock()
-	entry, ok := rs.jwks[iss]
-	if !ok {
-		return nil
-	}
-	if !ignoreExpiry && rs.now().After(entry.expires) {
-		return nil
-	}
-	return entry.keys[kid]
-}
-
-func (rs *ResourceServer) refresh(ctx context.Context, iss string) error {
-	keys, err := rs.fetchJWKS(ctx, iss)
+	header, err := base64.RawURLEncoding.DecodeString(parts[0])
 	if err != nil {
-		return err
+		return fmt.Errorf("token header is not valid base64url")
 	}
-	rs.mu.Lock()
-	rs.jwks[iss] = jwksEntry{keys: keys, expires: rs.now().Add(rs.cfg.JWKSCacheTTL)}
-	rs.mu.Unlock()
+	claims, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return fmt.Errorf("token claims are not valid base64url")
+	}
+	if _, err := base64.RawURLEncoding.DecodeString(parts[2]); err != nil {
+		return fmt.Errorf("token signature is not valid base64url")
+	}
+	if err := jsonstrict.Check(claims); err != nil {
+		return fmt.Errorf("token claims are ambiguous: %w", err)
+	}
+	var protected struct {
+		Critical []string `json:"crit"`
+		B64      *bool    `json:"b64"`
+	}
+	if err := jsonstrict.UnmarshalKnown(header, &protected); err != nil {
+		return fmt.Errorf("token header is invalid: %w", err)
+	}
+	if len(protected.Critical) > 0 || protected.B64 != nil && !*protected.B64 {
+		return fmt.Errorf("token uses unsupported critical header semantics")
+	}
 	return nil
 }
 
-func (rs *ResourceServer) fetchJWKS(ctx context.Context, iss string) (map[string]any, error) {
-	jwksURI, err := rs.discoverJWKSURI(ctx, iss)
-	if err != nil {
-		return nil, err
-	}
-	body, err := rs.getJSON(ctx, jwksURI)
-	if err != nil {
-		return nil, err
-	}
-	var doc struct {
-		Keys []jwk `json:"keys"`
-	}
-	if err := json.Unmarshal(body, &doc); err != nil {
-		return nil, err
-	}
-	out := make(map[string]any, len(doc.Keys))
-	for _, k := range doc.Keys {
-		if pub, err := k.publicKey(); err == nil {
-			out[k.Kid] = pub
-		}
-	}
-	if len(out) == 0 {
-		return nil, fmt.Errorf("jwks contained no usable keys")
-	}
-	return out, nil
-}
-
-func (rs *ResourceServer) discoverJWKSURI(ctx context.Context, iss string) (string, error) {
-	base := strings.TrimRight(iss, "/")
-	for _, wellKnown := range []string{"/.well-known/openid-configuration", "/.well-known/oauth-authorization-server"} {
-		body, err := rs.getJSON(ctx, base+wellKnown)
-		if err != nil {
-			continue
-		}
-		var doc struct {
-			JWKSURI string `json:"jwks_uri"`
-		}
-		if json.Unmarshal(body, &doc) == nil && doc.JWKSURI != "" {
-			return doc.JWKSURI, nil
-		}
-	}
-	return "", fmt.Errorf("could not discover jwks_uri for issuer %s", iss)
-}
-
-func (rs *ResourceServer) getJSON(ctx context.Context, url string) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Accept", "application/json")
-	resp, err := rs.http.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("GET %s: status %d", url, resp.StatusCode)
-	}
-	return io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-}
-
-// jwk is one JSON Web Key.
-type jwk struct {
-	Kty string `json:"kty"`
-	Kid string `json:"kid"`
-	N   string `json:"n"`
-	E   string `json:"e"`
-	Crv string `json:"crv"`
-	X   string `json:"x"`
-	Y   string `json:"y"`
-}
-
-func (k jwk) publicKey() (any, error) {
-	switch k.Kty {
-	case "RSA":
-		n, err := b64uBigInt(k.N)
-		if err != nil {
-			return nil, err
-		}
-		eBytes, err := base64.RawURLEncoding.DecodeString(k.E)
-		if err != nil {
-			return nil, err
-		}
-		return &rsa.PublicKey{N: n, E: int(new(big.Int).SetBytes(eBytes).Int64())}, nil
-	case "EC":
-		curve, err := curveFor(k.Crv)
-		if err != nil {
-			return nil, err
-		}
-		x, err := b64uBigInt(k.X)
-		if err != nil {
-			return nil, err
-		}
-		y, err := b64uBigInt(k.Y)
-		if err != nil {
-			return nil, err
-		}
-		return &ecdsa.PublicKey{Curve: curve, X: x, Y: y}, nil
-	default:
-		return nil, fmt.Errorf("unsupported key type: %s", k.Kty)
-	}
-}
-
-func b64uBigInt(s string) (*big.Int, error) {
-	b, err := base64.RawURLEncoding.DecodeString(s)
-	if err != nil {
-		return nil, err
-	}
-	return new(big.Int).SetBytes(b), nil
-}
-
-func curveFor(crv string) (elliptic.Curve, error) {
-	switch crv {
-	case "P-256":
-		return elliptic.P256(), nil
-	case "P-384":
-		return elliptic.P384(), nil
-	case "P-521":
-		return elliptic.P521(), nil
-	default:
-		return nil, fmt.Errorf("unsupported curve: %s", crv)
-	}
+// issuerAllowed compares issuers exactly: a trailing slash makes another identifier, which
+// must not silently select another metadata namespace.
+func (rs *ResourceServer) issuerAllowed(iss string) bool {
+	return slices.Contains(rs.cfg.AuthorizationServers, iss)
 }
 
 func parseScopes(v any) []string {
-	s, ok := v.(string)
-	if !ok || s == "" {
-		return nil
-	}
-	return strings.Fields(s)
+	scopes, _ := v.(string)
+	return strings.Fields(scopes)
 }

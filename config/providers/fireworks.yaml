@@ -1,14 +1,15 @@
-version: 2
+version: 3
 
 providers:
   fireworks:
+    deployment_id: fireworks-default
     credentials:
       api_key: ${FIREWORKS_API_KEY}
     transport:
       base_url: https://api.fireworks.ai/inference/v1
-      timeout: 60s
+      timeout: 120s
     models:
-      use: [accounts/fireworks/models/llama-v3p1-8b-instruct]
-      overrides:
-        accounts/fireworks/models/llama-v3p1-8b-instruct:
-          context_window: 131072
+      use:
+        - accounts/fireworks/models/kimi-k3p1-pro
+        - accounts/fireworks/models/glm-5p3
+        - accounts/fireworks/models/glm-5p3-flash

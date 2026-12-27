@@ -1,297 +1,159 @@
 package openai
 
 import (
-	"context"
-	"encoding/json"
-	"errors"
+	"bytes"
 	"io"
 	"mime"
 	"mime/multipart"
 	"net/http"
-	"net/http/httptest"
+	"reflect"
 	"testing"
-	"time"
 
-	"github.com/JiaCheng2004/Polaris/internal/apierror"
-	"github.com/JiaCheng2004/Polaris/internal/config"
 	"github.com/JiaCheng2004/Polaris/internal/modality"
 )
 
-func TestImageAdapterGenerate(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/images/generations" {
-			t.Fatalf("unexpected path %s", r.URL.Path)
-		}
-		if got := r.Header.Get("Authorization"); got != "Bearer sk-test" {
-			t.Fatalf("unexpected Authorization header %q", got)
-		}
+type formFile struct{ name, contentType, content string }
 
-		var payload map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-			t.Fatalf("decode request: %v", err)
-		}
-		if payload["model"] != "gpt-image-1" {
-			t.Fatalf("expected stripped provider model, got %#v", payload["model"])
-		}
-		if _, ok := payload["response_format"]; ok {
-			t.Fatalf("expected gpt-image request to omit response_format, got %#v", payload["response_format"])
-		}
-
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{
-			"created":1744329600,
-			"data":[{"b64_json":"AQID","revised_prompt":"A lighthouse at dusk"}]
-		}`))
-	}))
-	defer server.Close()
-
-	client := NewClient(config.ProviderConfig{
-		APIKey:  "sk-test",
-		BaseURL: server.URL + "/v1",
-		Timeout: time.Second,
-	})
-	adapter := NewImageAdapter(client, "openai/gpt-image-1")
-
-	response, err := adapter.Generate(context.Background(), &modality.ImageRequest{
-		Model:          "openai/gpt-image-1",
-		Prompt:         "A lighthouse at dusk",
-		N:              1,
-		ResponseFormat: "b64_json",
-	})
-	if err != nil {
-		t.Fatalf("Generate() error = %v", err)
+func readForm(t *testing.T, request *recorded) (map[string]string, map[string]formFile) {
+	t.Helper()
+	mediaType, params, err := mime.ParseMediaType(request.contentType)
+	if err != nil || mediaType != "multipart/form-data" {
+		t.Fatalf("content type = %q, %v", request.contentType, err)
 	}
-	if len(response.Data) != 1 || response.Data[0].B64JSON != "AQID" {
-		t.Fatalf("unexpected image response %#v", response)
-	}
-}
-
-func TestImageAdapterGenerateNormalizesInlineImageToDataURL(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var payload map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-			t.Fatalf("decode request: %v", err)
+	fields, files := map[string]string{}, map[string]formFile{}
+	reader := multipart.NewReader(bytes.NewReader(request.body), params["boundary"])
+	for {
+		part, err := reader.NextPart()
+		if err == io.EOF {
+			return fields, files
 		}
-		if _, ok := payload["response_format"]; ok {
-			t.Fatalf("expected gpt-image request to omit response_format, got %#v", payload["response_format"])
-		}
-
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{
-			"created":1744329600,
-			"data":[{"b64_json":"AQID","revised_prompt":"A lighthouse at dusk"}]
-		}`))
-	}))
-	defer server.Close()
-
-	client := NewClient(config.ProviderConfig{
-		APIKey:  "sk-test",
-		BaseURL: server.URL + "/v1",
-		Timeout: time.Second,
-	})
-	adapter := NewImageAdapter(client, "openai/gpt-image-1")
-
-	response, err := adapter.Generate(context.Background(), &modality.ImageRequest{
-		Model:          "openai/gpt-image-1",
-		Prompt:         "A lighthouse at dusk",
-		N:              1,
-		ResponseFormat: "url",
-	})
-	if err != nil {
-		t.Fatalf("Generate() error = %v", err)
-	}
-	if len(response.Data) != 1 || response.Data[0].URL != "data:image/png;base64,AQID" {
-		t.Fatalf("unexpected image response %#v", response)
-	}
-}
-
-func TestImageAdapterGenerateGPTImage2UsesGPTImageContract(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var payload map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-			t.Fatalf("decode request: %v", err)
-		}
-		if payload["model"] != "gpt-image-2" {
-			t.Fatalf("expected stripped provider model, got %#v", payload["model"])
-		}
-		if _, ok := payload["response_format"]; ok {
-			t.Fatalf("expected gpt-image request to omit response_format, got %#v", payload["response_format"])
-		}
-
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"created":1744329600,"data":[{"b64_json":"AQID"}]}`))
-	}))
-	defer server.Close()
-
-	client := NewClient(config.ProviderConfig{
-		APIKey:  "sk-test",
-		BaseURL: server.URL + "/v1",
-		Timeout: time.Second,
-	})
-	adapter := NewImageAdapter(client, "openai/gpt-image-2")
-
-	response, err := adapter.Generate(context.Background(), &modality.ImageRequest{
-		Model:          "openai/gpt-image-2",
-		Prompt:         "A clean product render",
-		ResponseFormat: "url",
-	})
-	if err != nil {
-		t.Fatalf("Generate() error = %v", err)
-	}
-	if len(response.Data) != 1 || response.Data[0].URL != "data:image/png;base64,AQID" {
-		t.Fatalf("unexpected image response %#v", response)
-	}
-}
-
-func TestImageAdapterEdit(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/images/edits" {
-			t.Fatalf("unexpected path %s", r.URL.Path)
-		}
-
-		mediaType, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 		if err != nil {
-			t.Fatalf("ParseMediaType() error = %v", err)
+			t.Fatal(err)
 		}
-		if mediaType != "multipart/form-data" {
-			t.Fatalf("expected multipart/form-data, got %q", mediaType)
+		content, err := io.ReadAll(part)
+		if err != nil {
+			t.Fatal(err)
 		}
-		reader := multipart.NewReader(r.Body, params["boundary"])
-
-		fields := map[string]string{}
-		files := map[string][]byte{}
-		for {
-			part, err := reader.NextPart()
-			if errors.Is(err, io.EOF) {
-				break
-			}
-			if err != nil {
-				t.Fatalf("NextPart() error = %v", err)
-			}
-			data, err := io.ReadAll(part)
-			if err != nil {
-				t.Fatalf("ReadAll() error = %v", err)
-			}
-			if part.FileName() != "" {
-				files[part.FormName()] = data
-			} else {
-				fields[part.FormName()] = string(data)
-			}
+		if part.FileName() != "" {
+			files[part.FormName()] = formFile{part.FileName(), part.Header.Get("Content-Type"), string(content)}
+		} else {
+			fields[part.FormName()] = string(content)
 		}
-		if fields["model"] != "gpt-image-1" {
-			t.Fatalf("unexpected model field %q", fields["model"])
-		}
-		if _, ok := fields["response_format"]; ok {
-			t.Fatalf("expected gpt-image edit request to omit response_format, got %#v", fields["response_format"])
-		}
-		if string(files["image"]) != "image-bytes" {
-			t.Fatalf("unexpected image file %q", string(files["image"]))
-		}
-		if string(files["mask"]) != "mask-bytes" {
-			t.Fatalf("unexpected mask file %q", string(files["mask"]))
-		}
-
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{
-			"data":[{"b64_json":"AQID","revised_prompt":"edited"}]
-		}`))
-	}))
-	defer server.Close()
-
-	client := NewClient(config.ProviderConfig{
-		APIKey:  "sk-test",
-		BaseURL: server.URL + "/v1",
-		Timeout: time.Second,
-	})
-	adapter := NewImageAdapter(client, "openai/gpt-image-1")
-
-	response, err := adapter.Edit(context.Background(), &modality.ImageEditRequest{
-		Model:          "openai/gpt-image-1",
-		Prompt:         "edit this",
-		Image:          []byte("image-bytes"),
-		ImageFilename:  "input.png",
-		ImageType:      "image/png",
-		Mask:           []byte("mask-bytes"),
-		MaskFilename:   "mask.png",
-		MaskType:       "image/png",
-		N:              1,
-		ResponseFormat: "b64_json",
-	})
-	if err != nil {
-		t.Fatalf("Edit() error = %v", err)
-	}
-	if len(response.Data) != 1 || response.Data[0].B64JSON != "AQID" {
-		t.Fatalf("unexpected image response %#v", response)
 	}
 }
 
-func TestImageAdapterGenerateLegacyModelForwardsResponseFormat(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var payload map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-			t.Fatalf("decode request: %v", err)
-		}
-		if payload["model"] != "dall-e-3" {
-			t.Fatalf("expected stripped provider model, got %#v", payload["model"])
-		}
-		if payload["response_format"] != "b64_json" {
-			t.Fatalf("expected legacy response_format passthrough, got %#v", payload["response_format"])
-		}
+func TestImageGenerate(t *testing.T) {
+	t.Parallel()
 
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{
-			"created":1744329600,
-			"data":[{"b64_json":"AQID"}]
-		}`))
-	}))
-	defer server.Close()
-
-	client := NewClient(config.ProviderConfig{
-		APIKey:  "sk-test",
-		BaseURL: server.URL + "/v1",
-		Timeout: time.Second,
-	})
-	adapter := NewImageAdapter(client, "openai/dall-e-3")
-
-	response, err := adapter.Generate(context.Background(), &modality.ImageRequest{
-		Model:          "openai/dall-e-3",
-		Prompt:         "A lighthouse at dusk",
-		ResponseFormat: "b64_json",
-	})
-	if err != nil {
-		t.Fatalf("Generate() error = %v", err)
-	}
-	if len(response.Data) != 1 || response.Data[0].B64JSON != "AQID" {
-		t.Fatalf("unexpected image response %#v", response)
+	const inline = `{"created":7,"data":[{"b64_json":"AQID","revised_prompt":"dusk"}]}`
+	for name, tc := range map[string]struct {
+		model, format, response string
+		wantBody                string
+		want                    modality.ImageResultData
+	}{
+		"GPT Image, inline": {
+			"gpt-image-2.6-sunburst", "b64_json", inline,
+			`{"model":"gpt-image-2.6-sunburst","prompt":"p","n":1,"size":"1024x1024"}`,
+			modality.ImageResultData{B64JSON: "AQID", RevisedPrompt: "dusk"},
+		},
+		"GPT Image has no hosted URLs": {
+			"gpt-image-2.6-sunburst", "url", inline,
+			`{"model":"gpt-image-2.6-sunburst","prompt":"p","n":1,"size":"1024x1024"}`,
+			modality.ImageResultData{URL: "data:image/png;base64,AQID", RevisedPrompt: "dusk"},
+		},
+		"another model": {
+			"other-image-model", "url", `{"created":7,"data":[{"url":"https://x/y.png"}]}`,
+			`{"model":"other-image-model","prompt":"p","n":1,"size":"1024x1024","response_format":"url"}`,
+			modality.ImageResultData{URL: "https://x/y.png"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			client, request := newRecordingClient(t, reply(http.StatusOK, "application/json", tc.response))
+			response, err := NewImageAdapter(client, "openai/"+tc.model).Generate(t.Context(), &modality.ImageRequest{
+				Prompt: "p", N: 1, Size: "1024x1024", ResponseFormat: tc.format,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if request.path != "/v1/images/generations" || string(request.body) != tc.wantBody {
+				t.Errorf("request = %s %s, want %s", request.path, request.body, tc.wantBody)
+			}
+			if response.Created != 7 || len(response.Data) != 1 || response.Data[0] != tc.want {
+				t.Errorf("response = %#v", response)
+			}
+		})
 	}
 }
 
-func TestImageAdapterMapsRateLimitError(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusTooManyRequests)
-		_, _ = w.Write([]byte(`{"error":{"message":"too many requests","type":"rate_limit_error","code":"rate_limit"}}`))
-	}))
-	defer server.Close()
+func TestImageUsage(t *testing.T) {
+	t.Parallel()
 
-	client := NewClient(config.ProviderConfig{
-		APIKey:  "sk-test",
-		BaseURL: server.URL + "/v1",
-		Timeout: time.Second,
-	})
-	adapter := NewImageAdapter(client, "openai/gpt-image-1")
+	split := func(text, images int) modality.ImageTokenCounts {
+		return modality.ImageTokenCounts{TextTokens: text, ImageTokens: images}
+	}
+	for usage, want := range map[string]*modality.ImageUsage{
+		`null`: nil,
+		`{"input_tokens":50,"input_tokens_details":{"text_tokens":10,"image_tokens":40},"output_tokens":60,"output_tokens_details":{"image_tokens":55,"text_tokens":5},"total_tokens":110}`: {
+			InputTokens: 50, InputTokensDetails: split(10, 40), OutputTokens: 60, OutputTokensDetails: split(5, 55), TotalTokens: 110,
+		},
+		// The answer is an image unless OpenAI says something else.
+		`{"input_tokens":50,"output_tokens":60}`: {
+			InputTokens: 50, InputTokensDetails: split(50, 0), OutputTokens: 60, OutputTokensDetails: split(0, 60), TotalTokens: 110,
+		},
+		`{"input_tokens":5,"input_tokens_details":{"image_tokens":9},"output_tokens":1,"output_tokens_details":{"text_tokens":9}}`: {
+			InputTokens: 5, InputTokensDetails: split(0, 5), OutputTokens: 1, OutputTokensDetails: split(1, 0), TotalTokens: 6,
+		},
+	} {
+		client, _ := newRecordingClient(t, reply(http.StatusOK, "application/json", `{"data":[{"b64_json":"AQID"}],"usage":`+usage+`}`))
+		response, err := NewImageAdapter(client, "openai/gpt-image-2.6-sunburst").Generate(t.Context(), &modality.ImageRequest{})
+		if err != nil || !reflect.DeepEqual(response.Usage, want) {
+			t.Errorf("%s: usage = %+v, %v; want %+v", usage, response, err, want)
+		}
+	}
+}
 
-	_, err := adapter.Generate(context.Background(), &modality.ImageRequest{
-		Model:  "openai/gpt-image-1",
-		Prompt: "hello",
+func TestImageRefusesInvalidResponses(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct{ format, response string }{
+		"no images":            {"url", `{"data":[]}`},
+		"empty image":          {"url", `{"data":[{}]}`},
+		"URL instead of bytes": {"b64_json", `{"data":[{"url":"https://x/y.png"}]}`},
+		"malformed bytes":      {"b64_json", `{"data":[{"b64_json":"?"}]}`},
+		"negative usage":       {"b64_json", `{"data":[{"b64_json":"AQID"}],"usage":{"output_tokens":-1}}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			client, _ := newRecordingClient(t, reply(http.StatusOK, "application/json", tc.response))
+			_, err := NewImageAdapter(client, "openai/gpt-image-2.6-sunburst").Generate(t.Context(), &modality.ImageRequest{ResponseFormat: tc.format})
+			wantCode(t, err, http.StatusBadGateway, "provider_invalid_response")
+		})
+	}
+}
+
+func TestImageEdit(t *testing.T) {
+	t.Parallel()
+
+	client, request := newRecordingClient(t, reply(http.StatusOK, "application/json", `{"data":[{"b64_json":"AQID"}]}`))
+	response, err := NewImageAdapter(client, "openai/gpt-image-2.6-flare").Edit(t.Context(), &modality.ImageEditRequest{
+		Prompt: "edit this", N: 2, ResponseFormat: "b64_json",
+		Image: []byte("image"), ImageType: "image/webp", Mask: []byte("mask"),
 	})
-	if err == nil {
-		t.Fatalf("expected error")
+	if err != nil {
+		t.Fatal(err)
 	}
-	var apiErr *apierror.APIError
-	if !errors.As(err, &apiErr) {
-		t.Fatalf("expected APIError, got %T", err)
+	if len(response.Data) != 1 || response.Data[0].B64JSON != "AQID" {
+		t.Errorf("response = %#v", response)
 	}
-	if apiErr.Status != http.StatusTooManyRequests || apiErr.Type != "rate_limit_error" {
-		t.Fatalf("unexpected api error %#v", apiErr)
+	fields, files := readForm(t, request)
+	if request.path != "/v1/images/edits" || len(fields) != 3 || fields["model"] != "gpt-image-2.6-flare" || fields["prompt"] != "edit this" || fields["n"] != "2" {
+		t.Errorf("request = %s %v", request.path, fields)
+	}
+	if want := (formFile{"image.webp", "image/webp", "image"}); files["image"] != want {
+		t.Errorf("image = %#v, want %#v", files["image"], want)
+	}
+	if want := (formFile{"mask.png", "image/png", "mask"}); files["mask"] != want {
+		t.Errorf("mask = %#v, want %#v", files["mask"], want)
 	}
 }

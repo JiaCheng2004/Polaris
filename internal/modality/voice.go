@@ -22,7 +22,6 @@ type STTRequest struct {
 	File           []byte          `json:"-"`
 	Filename       string          `json:"-"`
 	ContentType    string          `json:"-"`
-	FileSource     *FileSource     `json:"file_source,omitempty"`
 	Language       string          `form:"language" json:"language,omitempty"`
 	ResponseFormat string          `form:"response_format" json:"response_format,omitempty"`
 	Temperature    *float64        `form:"temperature" json:"temperature,omitempty"`
@@ -33,14 +32,14 @@ type AudioResponse struct {
 	ContentType string
 }
 
+// TranscriptResponse is what was said in a recording. Whatever format a request asks
+// for, an adapter returns the text and, for captions, the segments with their times.
 type TranscriptResponse struct {
-	Text        string              `json:"text,omitempty"`
-	Language    string              `json:"language,omitempty"`
-	Duration    float64             `json:"duration,omitempty"`
-	Segments    []TranscriptSegment `json:"segments,omitempty"`
-	Raw         []byte              `json:"-"`
-	ContentType string              `json:"-"`
-	Format      string              `json:"-"`
+	Text     string              `json:"text"`
+	Language string              `json:"language,omitempty"`
+	Duration float64             `json:"duration,omitempty"` // in seconds
+	Segments []TranscriptSegment `json:"segments,omitempty"`
+	Usage    *TranscriptUsage    `json:"usage,omitempty"`
 }
 
 type TranscriptSegment struct {
@@ -48,4 +47,29 @@ type TranscriptSegment struct {
 	Start float64 `json:"start"`
 	End   float64 `json:"end"`
 	Text  string  `json:"text"`
+}
+
+// TranscriptUsage is what a provider charges for a transcript: the length of the
+// recording, or tokens.
+type TranscriptUsage struct {
+	Type    string  `json:"type"` // TranscriptUsageDuration or TranscriptUsageTokens
+	Seconds float64 `json:"seconds,omitempty"`
+	*TranscriptTokens
+}
+
+const (
+	TranscriptUsageDuration = "duration"
+	TranscriptUsageTokens   = "tokens"
+)
+
+type TranscriptTokens struct {
+	InputTokens       int                   `json:"input_tokens"`
+	InputTokenDetails TranscriptInputTokens `json:"input_token_details"`
+	OutputTokens      int                   `json:"output_tokens"`
+	TotalTokens       int                   `json:"total_tokens"`
+}
+
+type TranscriptInputTokens struct {
+	TextTokens  int `json:"text_tokens"`
+	AudioTokens int `json:"audio_tokens"`
 }

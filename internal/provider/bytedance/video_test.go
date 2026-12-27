@@ -239,6 +239,19 @@ func TestVideoAdapterGetStatusMapsFailure(t *testing.T) {
 	}
 }
 
+func TestVideoTaskStates(t *testing.T) {
+	for state, want := range map[string]string{
+		"": modality.VideoQueued, " Queued ": modality.VideoQueued,
+		"running": modality.VideoProcessing, "something new": modality.VideoProcessing,
+		"succeeded": modality.VideoCompleted, "FAILED": modality.VideoFailed,
+		"expired": modality.VideoFailed, "cancelled": modality.VideoFailed,
+	} {
+		if got := normalizeVideoTaskState(state); got != want {
+			t.Errorf("normalizeVideoTaskState(%q) = %q, want %q", state, got, want)
+		}
+	}
+}
+
 func TestVideoAdapterCancelMapsErrors(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -279,4 +292,69 @@ func TestVideoAdapterCancelMapsErrors(t *testing.T) {
 	if apiErr.Status != http.StatusNotFound || apiErr.Code != "job_not_found" {
 		t.Fatalf("unexpected not found error %#v", apiErr)
 	}
+}
+
+func TestVideoAdapterTrustedAssetFetchIsCredentialFreeAndBounded(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Authorization"); got != "" {
+			t.Errorf("asset request leaked Authorization %q", got)
+		}
+		if got := r.Header.Get("X-Api-Key"); got != "" {
+			t.Errorf("asset request leaked X-Api-Key %q", got)
+		}
+		w.Header().Set("Content-Type", "video/mp4")
+		_, _ = w.Write([]byte("12345"))
+	}))
+	defer server.Close()
+
+	adapter := NewVideoAdapter(NewClient(config.ProviderConfig{
+		APIKey: "provider-secret", BaseURL: server.URL, Timeout: time.Second,
+	}), "bytedance/seedance-2.0", server.URL)
+	adapter.maxVideoBytes = 4
+	_, err := adapter.Download(context.Background(), "job", &modality.VideoStatus{Result: &modality.VideoResult{VideoURL: server.URL + "/asset"}})
+	assertProviderResponseTooLarge(t, err)
+}
+
+func TestVideoAdapterRejectsUnsafeAssetURL(t *testing.T) {
+	adapter := NewVideoAdapter(NewClient(config.ProviderConfig{
+		APIKey: "provider-secret", BaseURL: "https://api.example.com", Timeout: time.Second,
+	}), "bytedance/seedance-2.0", "")
+	_, err := adapter.Download(context.Background(), "job", &modality.VideoStatus{Result: &modality.VideoResult{VideoURL: "https://127.0.0.1/private"}})
+	var apiErr *apierror.APIError
+	if !errors.As(err, &apiErr) || apiErr.Code != "provider_asset_url_invalid" {
+		t.Fatalf("Download() error = %T %#v", err, err)
+	}
+}
+
+func TestVideoAdapterRejectsTrustedAssetRedirect(t *testing.T) {
+	reached := false
+	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached = true }))
+	defer target.Close()
+	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", target.URL)
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer source.Close()
+
+	adapter := NewVideoAdapter(NewClient(config.ProviderConfig{BaseURL: source.URL, Timeout: time.Second}), "model", source.URL)
+	_, err := adapter.Download(context.Background(), "job", &modality.VideoStatus{Result: &modality.VideoResult{VideoURL: source.URL + "/asset"}})
+	var apiErr *apierror.APIError
+	if !errors.As(err, &apiErr) || apiErr.Code != "provider_asset_url_invalid" {
+		t.Fatalf("Download() error = %T %#v", err, err)
+	}
+	if reached {
+		t.Fatal("asset redirect target was reached")
+	}
+}
+
+func TestVideoAdapterRejectsOversizedMetadata(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"job"}`))
+	}))
+	defer server.Close()
+	adapter := NewVideoAdapter(NewClient(config.ProviderConfig{BaseURL: server.URL, Timeout: time.Second}), "model", server.URL)
+	adapter.maxMetadataBytes = 4
+	_, err := adapter.GetStatus(context.Background(), "job")
+	assertProviderResponseTooLarge(t, err)
 }

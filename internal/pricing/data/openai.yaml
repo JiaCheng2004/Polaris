@@ -1,254 +1,262 @@
+# OpenAI bills cache writes by a lifetime of 30 minutes or 12 hours. The rates are
+# under the names of the two lifetimes that Polaris counts: cache_write_5m is the
+# shorter one and cache_write_1h the longer one.
 version: 1
 models:
-  openai/gpt-5.5:
-    mode: chat
-    currency: USD
-    context_window: 1000000
-    source: https://platform.openai.com/docs/pricing
-    effective_from: 2026-04-01
-    pricing: { input_per_mtok: 5.00, output_per_mtok: 20.00, output_reasoning_per_mtok: 20.00, cache_read_per_mtok: 1.25 }
+  openai/gpt-6.3-astra:
+    source: https://developers.openai.com/api/docs/pricing
+    effective_from: 2026-12-23
+    notes: Prompts above 272,000 input tokens pay the long-context rates for the whole request. Cache writes are for 30 minutes (5m) and 12 hours (1h). Regional processing adds 10%.
+    tiered_pricing:
+      - id: lte_272k
+        range: [0, 272000]
+        input_per_mtok: 8.00
+        output_per_mtok: 40.00
+        output_reasoning_per_mtok: 40.00
+        cache_read_per_mtok: 0.40
+        cache_write_5m_per_mtok: 10.00
+        cache_write_1h_per_mtok: 20.00
+        input_audio_token_per_mtok: 8.00
+        cached_audio_token_per_mtok: 0.40
+      - id: gt_272k
+        range: [272000, 0]
+        input_per_mtok: 16.00
+        output_per_mtok: 60.00
+        output_reasoning_per_mtok: 60.00
+        cache_read_per_mtok: 0.80
+        cache_write_5m_per_mtok: 20.00
+        cache_write_1h_per_mtok: 40.00
+        input_audio_token_per_mtok: 16.00
+        cached_audio_token_per_mtok: 0.80
     tiers:
       batch: { multiplier: 0.5 }
+      priority: { multiplier: 2.0 }
+
+  openai/gpt-6.2-sol:
+    source: https://developers.openai.com/api/docs/pricing
+    effective_from: 2026-12-23
+    notes: Prompts above 272,000 input tokens pay the long-context rates for the whole request. Cache writes are for 30 minutes (5m) and 12 hours (1h). Regional processing adds 10%.
+    tiered_pricing:
+      - id: lte_272k
+        range: [0, 272000]
+        input_per_mtok: 2.00
+        output_per_mtok: 10.00
+        output_reasoning_per_mtok: 10.00
+        cache_read_per_mtok: 0.10
+        cache_write_5m_per_mtok: 2.50
+        cache_write_1h_per_mtok: 5.00
+      - id: gt_272k
+        range: [272000, 0]
+        input_per_mtok: 4.00
+        output_per_mtok: 15.00
+        output_reasoning_per_mtok: 15.00
+        cache_read_per_mtok: 0.20
+        cache_write_5m_per_mtok: 5.00
+        cache_write_1h_per_mtok: 10.00
+    tiers:
+      batch: { multiplier: 0.5 }
+      priority: { multiplier: 2.0 }
+
+  openai/gpt-6.1-terra:
+    source: https://developers.openai.com/api/docs/pricing
+    effective_from: 2026-12-23
+    notes: Prompts above 272,000 input tokens pay the long-context rates for the whole request. Cache writes are for 30 minutes (5m) and 12 hours (1h). Regional processing adds 10%.
+    tiered_pricing:
+      - id: lte_272k
+        range: [0, 272000]
+        input_per_mtok: 1.00
+        output_per_mtok: 5.00
+        output_reasoning_per_mtok: 5.00
+        cache_read_per_mtok: 0.05
+        cache_write_5m_per_mtok: 1.25
+        cache_write_1h_per_mtok: 2.50
+      - id: gt_272k
+        range: [272000, 0]
+        input_per_mtok: 2.00
+        output_per_mtok: 7.50
+        output_reasoning_per_mtok: 7.50
+        cache_read_per_mtok: 0.10
+        cache_write_5m_per_mtok: 2.50
+        cache_write_1h_per_mtok: 5.00
+    tiers:
+      batch: { multiplier: 0.5 }
+      flex: { multiplier: 0.5 }
+      priority: { multiplier: 2.0 }
+
+  openai/gpt-6-luna:
+    source: https://developers.openai.com/api/docs/pricing
+    effective_from: 2026-12-23
+    notes: Prompts above 272,000 input tokens pay the long-context rates for the whole request. Cache writes are for 30 minutes (5m) and 12 hours (1h). Regional processing adds 10%.
+    tiered_pricing:
+      - id: lte_272k
+        range: [0, 272000]
+        input_per_mtok: 0.10
+        output_per_mtok: 0.50
+        output_reasoning_per_mtok: 0.50
+        cache_read_per_mtok: 0.01
+        cache_write_5m_per_mtok: 0.125
+        cache_write_1h_per_mtok: 0.25
+      - id: gt_272k
+        range: [272000, 0]
+        input_per_mtok: 0.20
+        output_per_mtok: 0.75
+        output_reasoning_per_mtok: 0.75
+        cache_read_per_mtok: 0.02
+        cache_write_5m_per_mtok: 0.25
+        cache_write_1h_per_mtok: 0.50
+    tiers:
+      batch: { multiplier: 0.5 }
+      flex: { multiplier: 0.5 }
+      priority: { multiplier: 2.0 }
+
+  openai/gpt-5.6-sol:
+    source: https://developers.openai.com/api/docs/pricing
+    effective_from: 2026-12-23
+    notes: Prompts above 272,000 input tokens pay the long-context rates for the whole request. Cache writes are for 30 minutes (5m) and 12 hours (1h). Regional processing adds 10%.
+    tiered_pricing:
+      - id: lte_272k
+        range: [0, 272000]
+        input_per_mtok: 5.00
+        output_per_mtok: 30.00
+        output_reasoning_per_mtok: 30.00
+        cache_read_per_mtok: 0.50
+        cache_write_5m_per_mtok: 6.25
+        cache_write_1h_per_mtok: 12.50
+      - id: gt_272k
+        range: [272000, 0]
+        input_per_mtok: 10.00
+        output_per_mtok: 45.00
+        output_reasoning_per_mtok: 45.00
+        cache_read_per_mtok: 1.00
+        cache_write_5m_per_mtok: 12.50
+        cache_write_1h_per_mtok: 25.00
+    tiers:
+      batch: { multiplier: 0.5 }
+      flex: { multiplier: 0.5 }
+      priority: { multiplier: 2.0 }
+
+  openai/gpt-5.5:
+    source: https://developers.openai.com/api/docs/pricing
+    effective_from: 2026-12-23
+    notes: Prompts above 272,000 input tokens pay the long-context rates for the whole request, and have no priority rate. Cache writes cost no more than ordinary input. Regional processing adds 10%.
+    tiered_pricing:
+      - id: lte_272k
+        range: [0, 272000]
+        input_per_mtok: 5.00
+        output_per_mtok: 30.00
+        output_reasoning_per_mtok: 30.00
+        cache_read_per_mtok: 0.50
+      - id: gt_272k
+        range: [272000, 0]
+        input_per_mtok: 10.00
+        output_per_mtok: 45.00
+        output_reasoning_per_mtok: 45.00
+        cache_read_per_mtok: 1.00
+    tiers:
+      batch: { multiplier: 0.5 }
+      flex: { multiplier: 0.5 }
+      priority: { multiplier: 2.5 }
 
   openai/gpt-5.4:
-    mode: chat
-    currency: USD
-    context_window: 1000000
-    source: https://platform.openai.com/docs/pricing
-    effective_from: 2026-04-01
-    pricing: { input_per_mtok: 3.00, output_per_mtok: 12.00, output_reasoning_per_mtok: 12.00, cache_read_per_mtok: 0.75 }
+    source: https://developers.openai.com/api/docs/pricing
+    effective_from: 2026-12-23
+    notes: Prompts above 272,000 input tokens pay the long-context rates for the whole request, and have no priority rate. Cache writes cost no more than ordinary input. Regional processing adds 10%.
+    tiered_pricing:
+      - id: lte_272k
+        range: [0, 272000]
+        input_per_mtok: 2.50
+        output_per_mtok: 15.00
+        output_reasoning_per_mtok: 15.00
+        cache_read_per_mtok: 0.25
+      - id: gt_272k
+        range: [272000, 0]
+        input_per_mtok: 5.00
+        output_per_mtok: 22.50
+        output_reasoning_per_mtok: 22.50
+        cache_read_per_mtok: 0.50
     tiers:
       batch: { multiplier: 0.5 }
+      flex: { multiplier: 0.5 }
+      priority: { multiplier: 2.0 }
 
   openai/gpt-5.4-mini:
-    mode: chat
-    currency: USD
-    context_window: 1000000
-    source: https://platform.openai.com/docs/pricing
-    effective_from: 2026-04-01
-    pricing: { input_per_mtok: 0.60, output_per_mtok: 2.40, output_reasoning_per_mtok: 2.40, cache_read_per_mtok: 0.15 }
+    source: https://developers.openai.com/api/docs/pricing
+    effective_from: 2026-12-23
+    notes: Cache writes cost no more than ordinary input. Regional processing adds 10%.
+    pricing: { input_per_mtok: 0.75, output_per_mtok: 4.50, output_reasoning_per_mtok: 4.50, cache_read_per_mtok: 0.075 }
     tiers:
       batch: { multiplier: 0.5 }
-
-  openai/gpt-5.4-nano:
-    mode: chat
-    currency: USD
-    context_window: 1000000
-    source: https://platform.openai.com/docs/pricing
-    effective_from: 2026-04-01
-    pricing: { input_per_mtok: 0.15, output_per_mtok: 0.60, output_reasoning_per_mtok: 0.60, cache_read_per_mtok: 0.0375 }
-    tiers:
-      batch: { multiplier: 0.5 }
-
-  openai/gpt-5.3-codex:
-    mode: chat
-    currency: USD
-    context_window: 400000
-    source: https://platform.openai.com/docs/pricing
-    effective_from: 2026-04-01
-    pricing: { input_per_mtok: 1.25, output_per_mtok: 10.00, output_reasoning_per_mtok: 10.00, cache_read_per_mtok: 0.125 }
-
-  openai/gpt-4o:
-    mode: chat
-    currency: USD
-    context_window: 128000
-    source: https://platform.openai.com/docs/pricing
-    effective_from: 2026-04-01
-    pricing: { input_per_mtok: 5.00, output_per_mtok: 15.00, cache_read_per_mtok: 2.50 }
-    tiers:
-      batch: { multiplier: 0.5 }
-      flex: { input_per_mtok: 2.50, output_per_mtok: 7.50, cache_read_per_mtok: 1.25 }
-      priority: { input_per_mtok: 8.50, output_per_mtok: 25.50 }
-
-  openai/gpt-4o-mini:
-    mode: chat
-    currency: USD
-    context_window: 128000
-    source: https://platform.openai.com/docs/pricing
-    effective_from: 2026-04-01
-    pricing: { input_per_mtok: 0.15, output_per_mtok: 0.60, cache_read_per_mtok: 0.075 }
-    tiers:
-      batch: { multiplier: 0.5 }
-
-  openai/gpt-4.1:
-    mode: chat
-    currency: USD
-    context_window: 1000000
-    source: https://platform.openai.com/docs/pricing
-    effective_from: 2026-04-01
-    pricing: { input_per_mtok: 2.00, output_per_mtok: 8.00, cache_read_per_mtok: 0.50 }
-    tiers:
-      batch: { multiplier: 0.5 }
-
-  openai/gpt-4.1-mini:
-    mode: chat
-    currency: USD
-    context_window: 1000000
-    source: https://platform.openai.com/docs/pricing
-    effective_from: 2026-04-01
-    pricing: { input_per_mtok: 0.40, output_per_mtok: 1.60, cache_read_per_mtok: 0.10 }
-    tiers:
-      batch: { multiplier: 0.5 }
-
-  openai/gpt-4.1-nano:
-    mode: chat
-    currency: USD
-    context_window: 1000000
-    source: https://platform.openai.com/docs/pricing
-    effective_from: 2026-04-01
-    pricing: { input_per_mtok: 0.10, output_per_mtok: 0.40, cache_read_per_mtok: 0.025 }
-    tiers:
-      batch: { multiplier: 0.5 }
-
-  openai/o1:
-    mode: chat
-    currency: USD
-    context_window: 200000
-    source: https://platform.openai.com/docs/pricing
-    effective_from: 2026-04-01
-    pricing: { input_per_mtok: 15.00, output_per_mtok: 60.00, output_reasoning_per_mtok: 60.00, cache_read_per_mtok: 7.50 }
-
-  openai/o1-mini:
-    mode: chat
-    currency: USD
-    context_window: 128000
-    source: https://platform.openai.com/docs/pricing
-    effective_from: 2026-04-01
-    notes: Conservative legacy rate retained for configured aliases.
-    pricing: { input_per_mtok: 1.10, output_per_mtok: 4.40, output_reasoning_per_mtok: 4.40, cache_read_per_mtok: 0.55 }
-    deprecation: { replacement: openai/o3-mini }
-
-  openai/o3:
-    mode: chat
-    currency: USD
-    context_window: 200000
-    source: https://platform.openai.com/docs/pricing
-    effective_from: 2026-04-01
-    pricing: { input_per_mtok: 2.00, output_per_mtok: 8.00, output_reasoning_per_mtok: 8.00, cache_read_per_mtok: 0.50 }
-    tiers:
-      flex: { input_per_mtok: 1.00, output_per_mtok: 4.00, output_reasoning_per_mtok: 4.00, cache_read_per_mtok: 0.25 }
-      priority: { input_per_mtok: 3.50, output_per_mtok: 14.00, output_reasoning_per_mtok: 14.00 }
-
-  openai/o3-mini:
-    mode: chat
-    currency: USD
-    context_window: 200000
-    source: https://platform.openai.com/docs/pricing
-    effective_from: 2026-04-01
-    pricing: { input_per_mtok: 1.10, output_per_mtok: 4.40, output_reasoning_per_mtok: 4.40, cache_read_per_mtok: 0.55 }
-
-  openai/o4-mini:
-    mode: chat
-    currency: USD
-    context_window: 200000
-    source: https://platform.openai.com/docs/pricing
-    effective_from: 2026-04-01
-    pricing: { input_per_mtok: 1.10, output_per_mtok: 4.40, output_reasoning_per_mtok: 4.40, cache_read_per_mtok: 0.275 }
-    tiers:
-      flex: { input_per_mtok: 0.55, output_per_mtok: 2.20, output_reasoning_per_mtok: 2.20 }
-      priority: { input_per_mtok: 1.925, output_per_mtok: 7.70, output_reasoning_per_mtok: 7.70 }
+      flex: { multiplier: 0.5 }
+      priority: { multiplier: 2.0 }
 
   openai/text-embedding-3-small:
-    mode: embedding
-    currency: USD
-    context_window: 8191
-    source: https://platform.openai.com/docs/pricing
-    effective_from: 2026-04-01
+    source: https://developers.openai.com/api/docs/pricing
+    effective_from: 2026-12-23
     pricing: { input_per_mtok: 0.02 }
-    tiers:
-      batch: { multiplier: 0.5 }
 
   openai/text-embedding-3-large:
-    mode: embedding
-    currency: USD
-    context_window: 8191
-    source: https://platform.openai.com/docs/pricing
-    effective_from: 2026-04-01
+    source: https://developers.openai.com/api/docs/pricing
+    effective_from: 2026-12-23
     pricing: { input_per_mtok: 0.13 }
+
+  openai/gpt-image-2.6-sunburst:
+    source: https://developers.openai.com/api/docs/pricing
+    effective_from: 2026-12-23
+    notes: output_per_image is a 1024x1024 image of high quality (1,756 tokens). Low quality costs $0.02472, medium $0.04347, xhigh $0.09366 and max $0.21072. Cached image input costs $2.00 per million tokens.
+    pricing:
+      input_per_mtok: 5.00
+      cache_read_per_mtok: 1.25
+      input_image_token_per_mtok: 8.00
+      output_image_token_per_mtok: 30.00
+      output_per_image: 0.05268
     tiers:
       batch: { multiplier: 0.5 }
 
-  openai/text-embedding-ada-002:
-    mode: embedding
-    currency: USD
-    context_window: 8191
-    source: https://platform.openai.com/docs/pricing
-    effective_from: 2026-04-01
-    pricing: { input_per_mtok: 0.10 }
-    deprecation: { replacement: openai/text-embedding-3-small }
-
-  openai/dall-e-3:
-    mode: image_generation
-    currency: USD
-    source: https://platform.openai.com/docs/pricing
-    effective_from: 2026-04-01
-    pricing: { output_per_image: 0.04 }
-
-  openai/gpt-image-1:
-    mode: image_generation
-    currency: USD
-    context_window: 128000
-    source: https://platform.openai.com/docs/pricing
-    effective_from: 2026-04-01
+  openai/gpt-image-2.6-flare:
+    source: https://developers.openai.com/api/docs/pricing
+    effective_from: 2026-12-23
+    notes: output_per_image is a 1024x1024 image of high quality (1,756 tokens). Low quality costs $0.02472, medium $0.04347, xhigh $0.09366 and max $0.21072. Cached image input costs $2.00 per million tokens.
     pricing:
       input_per_mtok: 5.00
-      input_image_token_per_mtok: 10.00
-      output_image_token_per_mtok: 40.00
       cache_read_per_mtok: 1.25
-      output_per_image: 0.04
+      input_image_token_per_mtok: 8.00
+      output_image_token_per_mtok: 30.00
+      output_per_image: 0.05268
+    tiers:
+      batch: { multiplier: 0.5 }
 
-  openai/gpt-image-2:
-    mode: image_generation
-    currency: USD
-    context_window: 128000
-    source: https://platform.openai.com/docs/pricing
-    effective_from: 2026-04-01
-    pricing:
-      input_per_mtok: 5.00
-      input_image_token_per_mtok: 10.00
-      output_image_token_per_mtok: 40.00
-      cache_read_per_mtok: 1.25
-      output_per_image: 0.06
+  openai/gpt-transcribe:
+    source: https://developers.openai.com/api/docs/pricing
+    effective_from: 2026-12-23
+    notes: The page lists $0.0045 per minute.
+    pricing: { input_per_audio_second: 0.000075 }
 
   openai/whisper-1:
-    mode: audio_transcription
-    currency: USD
-    source: https://platform.openai.com/docs/pricing
-    effective_from: 2026-04-01
+    source: https://developers.openai.com/api/docs/models/whisper-1
+    effective_from: 2026-12-23
+    notes: The page lists $0.006 per minute. OpenAI shuts the model down on 2027-02-26.
     pricing: { input_per_audio_second: 0.0001 }
 
-  openai/tts-1:
-    mode: audio_speech
-    currency: USD
-    source: https://platform.openai.com/docs/pricing
-    effective_from: 2026-04-01
-    pricing: { input_per_character: 0.000015 }
+  openai/gpt-realtime-2.1:
+    source: https://developers.openai.com/api/docs/pricing
+    effective_from: 2026-12-23
+    pricing:
+      input_per_mtok: 4.00
+      output_per_mtok: 24.00
+      cache_read_per_mtok: 0.40
+      input_audio_token_per_mtok: 32.00
+      cached_audio_token_per_mtok: 0.40
+      output_audio_token_per_mtok: 64.00
+      input_image_token_per_mtok: 5.00
 
-  openai/tts-1-hd:
-    mode: audio_speech
-    currency: USD
-    source: https://platform.openai.com/docs/pricing
-    effective_from: 2026-04-01
-    pricing: { input_per_character: 0.000030 }
-
-  openai/gpt-4o-audio:
-    mode: audio
-    currency: USD
-    context_window: 128000
-    source: https://platform.openai.com/docs/pricing
-    effective_from: 2026-04-01
-    pricing: { input_per_mtok: 5.00, output_per_mtok: 20.00, input_per_audio_second: 0.0001, output_per_audio_second: 0.0002, cache_read_per_mtok: 2.50 }
-
-  openai/sora-2:
-    mode: video
-    currency: USD
-    source: https://platform.openai.com/docs/pricing
-    effective_from: 2026-04-01
-    pricing: { input_per_video_second: 0.10 }
-
-  openai/sora-2-pro:
-    mode: video
-    currency: USD
-    source: https://platform.openai.com/docs/pricing
-    effective_from: 2026-04-01
-    pricing: { input_per_video_second: 0.30 }
+  openai/gpt-realtime-2.1-mini:
+    source: https://developers.openai.com/api/docs/pricing
+    effective_from: 2026-12-23
+    pricing:
+      input_per_mtok: 0.60
+      output_per_mtok: 2.40
+      cache_read_per_mtok: 0.06
+      input_audio_token_per_mtok: 10.00
+      cached_audio_token_per_mtok: 0.30
+      output_audio_token_per_mtok: 20.00
+      input_image_token_per_mtok: 0.80
