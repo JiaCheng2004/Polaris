@@ -279,6 +279,7 @@ func TestCascadeSilenceIsNoInput(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		models := workingModels()
 		models.transcribe = func(context.Context, *modality.STTRequest) (*modality.TranscriptResponse, error) {
+			time.Sleep(time.Second) // The request for a response comes first.
 			return &modality.TranscriptResponse{Text: " \n"}, nil
 		}
 		client := connectCascade(t, t.Context(), models)
@@ -591,7 +592,10 @@ func TestCascadeRefusesVoiceDetection(t *testing.T) {
 func TestCascadeSurvivesPanickingAdapters(t *testing.T) {
 	for name, sabotage := range map[string]func(*cascadeModels){
 		"transcription": func(models *cascadeModels) {
-			models.transcribe = func(context.Context, *modality.STTRequest) (*modality.TranscriptResponse, error) { panic("bug") }
+			models.transcribe = func(context.Context, *modality.STTRequest) (*modality.TranscriptResponse, error) {
+				time.Sleep(time.Second) // The request for a response comes first.
+				panic("bug")
+			}
 		},
 		"chat": func(models *cascadeModels) {
 			models.chat = func(context.Context, *modality.ChatRequest) (*modality.ChatResponse, error) { panic("bug") }
@@ -607,6 +611,7 @@ func TestCascadeSurvivesPanickingAdapters(t *testing.T) {
 				models := &switchedModels{current: broken}
 				client := connectCascade(t, t.Context(), models.models())
 				client.send(appendAudio(speech(1)), commitAudio(), createResponse())
+				time.Sleep(time.Second)
 				events := client.drain()
 				if last := events[len(events)-1]; last.Error == nil || last.Error.Code != "provider_invalid_response" || last.ResponseID == "" {
 					t.Fatalf("event = %+v", last)
