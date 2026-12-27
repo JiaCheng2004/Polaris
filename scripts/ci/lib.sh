@@ -24,13 +24,14 @@ copy_files() {
   done | tar --null -T - -cf - | tar -xf - -C "$target"
 }
 
-# retry repeats a command that asks a service for something it may not know yet.
+# retry MINUTES COMMAND... repeats a command that asks a service for something it may not know yet.
 retry() {
-  for _ in $(seq 24); do
-    ! "$@" || return 0
-    sleep 5
+  local end=$((SECONDS + $1 * 60))
+  shift
+  until "$@"; do
+    [ "$SECONDS" -lt "$end" ] || return 1
+    sleep 10
   done
-  "$@"
 }
 
 # python_tools puts the tools of a lock file first in PATH, in an environment of their own.

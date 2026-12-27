@@ -16,4 +16,8 @@ case "$(published)" in
   *) fail "npm has another package as $name@$VERSION." ;;
 esac
 
-retry complete || fail "npm does not show $name@$VERSION."
+# npm scans every new version before anybody can see it. This takes about five minutes, but
+# sometimes more than fifteen.
+echo "Waiting until npm shows $name@$VERSION."
+retry 40 complete || fail "npm does not show $name@$VERSION yet, so it may still be scanning it." \
+  "Run this job again when https://www.npmjs.com/package/$name has the version."

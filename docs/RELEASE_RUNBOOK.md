@@ -33,6 +33,10 @@ npm login
 npm publish --access public
 ```
 
+npm [scans every new version](https://blog.github.com/changelog/2026-07-28-npm-publish-time-malware-scanning-and-dual-use-metadata/)
+before anybody can see it. Wait until `npm view @jiacheng2004/polaris` finds the package before
+you push the tag, or the release stops at its first job.
+
 Then allow the workflow to publish it. This needs npm 11.15 or later:
 
 ```bash
@@ -113,11 +117,12 @@ flowchart LR
 | Build the SDK package | tests and packs the TypeScript client |
 | Stage the signed draft | builds the archives and SBOMs, signs their checksums, uploads them as a draft, and checks the draft as [users do](#verify-a-release) |
 | Publish the image | builds and uploads the image without a tag, scans and signs it, checks it as users do, and only then gives it the tags `0.1.0` and `sha-<commit>` |
-| Publish the SDK | publishes the package on npm |
+| Publish the SDK | publishes the package on npm, and waits up to 40 minutes until npm has scanned it and shows it |
 | Publish the release | turns the draft into the release |
 
 **If a job fails for a reason outside the source,** run the failed jobs again. Every job
-recognizes what an earlier run has completed.
+recognizes what an earlier run has completed. For the SDK, wait until npm shows the version: as
+long as npm scans it, it looks as if it had never been published.
 
 **If the source has to change, release a new version.**
 

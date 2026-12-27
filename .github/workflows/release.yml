@@ -226,7 +226,7 @@ jobs:
     name: Publish the SDK
     needs: [identity, image]
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 60 # npm.sh waits up to 40 minutes for npm
     environment: release
     permissions:
       contents: read
