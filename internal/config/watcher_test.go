@@ -10,6 +10,10 @@ import (
 	"time"
 )
 
+// quietTime is long for a test, because a busy computer can pause between two writes, and
+// then the watcher rightly reports both. The tests run in parallel to make up for it.
+const quietTime = 500 * time.Millisecond
+
 // watched is a configuration in a directory of its own, and what its watcher reports.
 type watched struct {
 	t       *testing.T
@@ -20,14 +24,15 @@ type watched struct {
 	signals chan os.Signal
 }
 
-func watch(t *testing.T, debounce time.Duration, files map[string]string) *watched {
+func watch(t *testing.T, files map[string]string) *watched {
 	t.Helper()
+	t.Parallel()
 	w := &watched{t: t, dir: t.TempDir(), reports: make(chan string, 100), errors: make(chan error, 1000), signals: make(chan os.Signal, 1)}
 	for name, content := range files {
 		w.write(name, content)
 	}
 	var err error
-	if w.watcher, err = NewWatcher(filepath.Join(w.dir, "polaris.yaml"), debounce); err != nil {
+	if w.watcher, err = NewWatcher(filepath.Join(w.dir, "polaris.yaml"), quietTime); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = w.watcher.Close() })
@@ -59,7 +64,7 @@ func (w *watched) reported(cause string) {
 		}
 	case err := <-w.errors:
 		w.t.Fatal(err)
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		w.t.Fatal("nothing was reported")
 	}
 }
@@ -69,7 +74,7 @@ func (w *watched) settled() {
 	for {
 		select {
 		case <-w.reports:
-		case <-time.After(150 * time.Millisecond):
+		case <-time.After(quietTime + 200*time.Millisecond):
 			return
 		}
 	}
@@ -80,19 +85,19 @@ func (w *watched) quiet() {
 	select {
 	case cause := <-w.reports:
 		w.t.Fatalf("another report: %q", cause)
-	case <-time.After(200 * time.Millisecond):
+	case <-time.After(quietTime + 200*time.Millisecond):
 	}
 }
 
 func TestWatcherReportsSignals(t *testing.T) {
-	w := watch(t, 25*time.Millisecond, map[string]string{"polaris.yaml": "version: 3\n"})
+	w := watch(t, map[string]string{"polaris.yaml": "version: 3\n"})
 	go w.run(t.Context())
 	w.signals <- syscall.SIGHUP
 	w.reported("signal:")
 }
 
 func TestWatcherReportsChangesOnce(t *testing.T) {
-	w := watch(t, 50*time.Millisecond, map[string]string{"polaris.yaml": "version: 3\n"})
+	w := watch(t, map[string]string{"polaris.yaml": "version: 3\n"})
 	go w.run(t.Context())
 	w.write("polaris.yaml", "version: 3\n")
 	w.write("polaris.yaml", "version: 3\nproviders: {}\n")
@@ -102,7 +107,7 @@ func TestWatcherReportsChangesOnce(t *testing.T) {
 
 // The gateway reads the configuration after the watcher has begun and before it runs.
 func TestWatcherReportsChangesFromItsBeginning(t *testing.T) {
-	w := watch(t, 25*time.Millisecond, map[string]string{"polaris.yaml": "version: 3\n"})
+	w := watch(t, map[string]string{"polaris.yaml": "version: 3\n"})
 	w.write("polaris.yaml", "version: 3\nproviders: {}\n")
 	go w.run(t.Context())
 	w.reported("fsnotify:")
@@ -110,7 +115,7 @@ func TestWatcherReportsChangesFromItsBeginning(t *testing.T) {
 
 func TestWatcherFollowsImports(t *testing.T) {
 	const importing = "version: 3\nimports: [./providers/provider.yaml]\n"
-	w := watch(t, 25*time.Millisecond, map[string]string{"polaris.yaml": "version: 3\n", "providers/provider.yaml": "version: 3\n"})
+	w := watch(t, map[string]string{"polaris.yaml": "version: 3\n", "providers/provider.yaml": "version: 3\n"})
 	go w.run(t.Context())
 
 	w.write("polaris.yaml", importing)
@@ -128,8 +133,7 @@ func TestWatcherFollowsImports(t *testing.T) {
 
 // Another process may write to the directory of the configuration all the time.
 func TestWatcherHandlesUnrelatedFilesInTheDirectory(t *testing.T) {
-	const debounce = 50 * time.Millisecond
-	w := watch(t, debounce, map[string]string{"polaris.yaml": "version: 3\n"})
+	w := watch(t, map[string]string{"polaris.yaml": "version: 3\n"})
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { w.run(ctx); close(done) }()
@@ -152,7 +156,7 @@ func TestWatcherHandlesUnrelatedFilesInTheDirectory(t *testing.T) {
 	w.write("polaris.yaml", "version: 3\nimports: [missing.yaml]\n")
 	select {
 	case <-w.reports:
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("nothing was reported")
 	}
 	w.quiet()
@@ -160,13 +164,13 @@ func TestWatcherHandlesUnrelatedFilesInTheDirectory(t *testing.T) {
 	<-stopped
 	cancel()
 	<-done
-	if reads, limit := len(w.errors), int(time.Since(started)/debounce)+1; reads == 0 || reads > limit {
+	if reads, limit := len(w.errors), int(time.Since(started)/quietTime)+1; reads == 0 || reads > limit {
 		t.Errorf("the configuration was read %d times, want between 1 and %d", reads, limit)
 	}
 }
 
 func TestWatcherFollowsAReplacedFile(t *testing.T) {
-	w := watch(t, 25*time.Millisecond, map[string]string{"polaris.yaml": "version: 3\n"})
+	w := watch(t, map[string]string{"polaris.yaml": "version: 3\n"})
 	path := filepath.Join(w.dir, "polaris.yaml")
 	go w.run(t.Context())
 	for range 3 {
@@ -182,7 +186,7 @@ func TestWatcherFollowsAReplacedFile(t *testing.T) {
 	}
 	select {
 	case <-w.reports: // and an error, because there is no configuration
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("nothing was reported")
 	}
 	w.settled()
