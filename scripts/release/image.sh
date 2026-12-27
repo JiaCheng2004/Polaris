@@ -31,7 +31,7 @@ case "$1" in
       --certificate-identity "$GITHUB_SERVER_URL/$GITHUB_WORKFLOW_REF" \
       --certificate-oidc-issuer https://token.actions.githubusercontent.com >/dev/null
     # An image that was built from another commit fails here, even if it has the tag of the version.
-    retry gh attestation verify "oci://$image" --repo "$GITHUB_REPOSITORY" \
+    retry 2 gh attestation verify "oci://$image" --repo "$GITHUB_REPOSITORY" \
       --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
       --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA" --deny-self-hosted-runners
 
