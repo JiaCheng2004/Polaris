@@ -381,13 +381,13 @@ func TestRealtimeUsesTheProxyOfTheEnvironment(t *testing.T) {
 		}
 		defer func() { _ = upstream.Close() }()
 		w.WriteHeader(http.StatusOK)
-		downstream, _, err := http.NewResponseController(w).Hijack()
+		downstream, buffered, err := http.NewResponseController(w).Hijack()
 		if err != nil {
 			t.Error(err)
 			return
 		}
 		defer func() { _ = downstream.Close() }()
-		go func() { _, _ = io.Copy(upstream, downstream) }()
+		go func() { _, _ = io.Copy(upstream, buffered) }() // The client may have sent something already.
 		_, _ = io.Copy(downstream, upstream)
 	}))
 	defer proxy.Close()
