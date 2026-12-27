@@ -1,30 +1,22 @@
-version: 2
+version: 3
 
 providers:
   bedrock:
+    deployment_id: bedrock-default
     credentials:
       access_key_id: ${AWS_BEDROCK_ACCESS_KEY_ID}
       access_key_secret: ${AWS_BEDROCK_SECRET_ACCESS_KEY}
       session_token: ${AWS_BEDROCK_SESSION_TOKEN}
       location: ${AWS_BEDROCK_REGION}
     transport:
-      timeout: 60s
+      timeout: 120s
       retry:
         max_attempts: 3
-        backoff: exponential
         initial_delay: 500ms
     models:
+      # Nova Pro has this ID in us-east-1 and a few other regions. Most regions offer it
+      # only by an inference profile, such as us.amazon.nova-pro-v1:0.
       use:
-        - "amazon.nova-2-lite-v1:0"
-        - amazon.nova-2-lite-omni-v1
-        - "amazon.nova-2-pro-preview-20251202-v1:0"
+        - "global.amazon.nova-2-lite-v1:0"
+        - "amazon.nova-pro-v1:0"
         - "amazon.titan-embed-text-v2:0"
-      overrides:
-        "amazon.nova-2-lite-v1:0":
-          context_window: 300000
-        amazon.nova-2-lite-omni-v1:
-          context_window: 300000
-        "amazon.nova-2-pro-preview-20251202-v1:0":
-          context_window: 300000
-        "amazon.titan-embed-text-v2:0":
-          dimensions: 1024

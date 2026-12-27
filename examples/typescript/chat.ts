@@ -1,25 +1,37 @@
-// Runnable example: a chat completion via the Polaris TypeScript SDK.
-//
-//   npm install @polaris/sdk
-//   POLARIS_API_KEY=sk-... npx tsx chat.ts
-//
-// Environment:
-//   POLARIS_BASE_URL  gateway URL (default http://localhost:8080)
-//   POLARIS_API_KEY   API key for the gateway
-//   POLARIS_MODEL     model as "provider/model" (default openai/gpt-4o)
-import { PolarisClient } from '@polaris/sdk';
+// Asks a model and prints the answer. See examples/README.md.
+import {
+  INTERACTION_PROTOCOL_VERSION,
+  PolarisClient,
+  type InteractionRequest,
+} from '@jiacheng2004/polaris';
 
 const client = new PolarisClient({
   baseURL: process.env.POLARIS_BASE_URL ?? 'http://localhost:8080',
   apiKey: process.env.POLARIS_API_KEY,
 });
 
-const res = await client.createChatCompletion({
-  model: process.env.POLARIS_MODEL ?? 'openai/gpt-4o',
-  messages: [
-    { role: 'system', content: 'You are concise.' },
-    { role: 'user', content: 'Say hello in one word.' },
+const request: InteractionRequest = {
+  protocol_version: INTERACTION_PROTOCOL_VERSION,
+  model: process.env.POLARIS_MODEL ?? 'default-chat',
+  input: [
+    {
+      id: 'message_1',
+      type: 'message',
+      message: {
+        role: 'user',
+        content: [{ type: 'input_text', text: 'Say hello in one word.' }],
+      },
+    },
   ],
-});
+  output: { modalities: ['text'], text: { format: 'text' } },
+  execution: { loss: { mode: 'error' } },
+};
 
-console.log(res.choices[0]?.message.content);
+const response = await client.createInteraction(request);
+for (const item of response.output ?? []) {
+  if (item.type !== 'message') continue;
+  for (const content of item.message.content) {
+    if (content.type === 'output_text') process.stdout.write(content.text);
+  }
+}
+process.stdout.write('\n');

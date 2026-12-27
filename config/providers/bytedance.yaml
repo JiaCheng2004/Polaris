@@ -1,20 +1,17 @@
-version: 2
+version: 3
 
 providers:
   bytedance:
+    deployment_id: bytedance-default
     credentials:
-      access_key_id: ${VOLCENGINE_ACCESS_KEY_ID}
-      access_key_secret: ${VOLCENGINE_SECRET_ACCESS_KEY}
       api_key: ${VOLCENGINE_ARK_API_KEY}
       app_id: ${VOLCENGINE_OPENSPEECH_APP_ID}
       speech_api_key: ${VOLCENGINE_OPENSPEECH_API_KEY}
       speech_access_token: ${VOLCENGINE_OPENSPEECH_ACCESS_TOKEN}
     transport:
-      control_base_url: https://open.volcengineapi.com
       timeout: 120s
       retry:
         max_attempts: 3
-        backoff: exponential
         initial_delay: 2s
     models:
       use:
@@ -23,12 +20,8 @@ providers:
         - doubao-pro-256k
         - doubao-tts-2.0
         - doubao-asr-2.0
-        - doubao-notes-2.0
-        - doubao-podcast-2.0
-        - doubao-translation-2.0
         - doubao-streaming-asr-2.0
         - doubao-streaming-asr-2.0-concurrent
-        - doubao-interpreting-2.0
         - doubao-audio
         - doubao-seedance-2.0
         - doubao-seedance-2.0-fast
@@ -39,12 +32,16 @@ providers:
       overrides:
         doubao-seed-2.0-pro:
           context_window: 256000
+          max_output_tokens: 131072
           endpoint: https://ark.cn-beijing.volces.com/api/v3
         doubao-seed-1.6-vision:
           context_window: 256000
+          # No separate output limit is documented: input and output share the context window.
+          max_output_tokens: 256000
           endpoint: https://ark.cn-beijing.volces.com/api/v3
         doubao-pro-256k:
           context_window: 256000
+          max_output_tokens: 256000
           endpoint: https://ark.cn-beijing.volces.com/api/v3
         doubao-tts-2.0:
           voices: [zh_female_vv_uranus_bigtts, zh_female_xiaohe_uranus_bigtts, zh_male_m191_uranus_bigtts, zh_male_taocheng_uranus_bigtts]
@@ -52,24 +49,14 @@ providers:
         doubao-asr-2.0:
           formats: [wav, mp3, ogg, opus]
           endpoint: https://openspeech.bytedance.com/api/v3/auc/bigmodel/recognize/flash
-        doubao-notes-2.0:
-          endpoint: https://openspeech.bytedance.com/api/v3/auc/lark/submit
-        doubao-podcast-2.0:
-          output_formats: [mp3, ogg_opus, pcm, aac]
-          sample_rates_hz: [16000, 24000, 48000]
-          endpoint: wss://openspeech.bytedance.com/api/v3/sami/podcasttts
-        doubao-translation-2.0:
-          endpoint: https://openspeech.bytedance.com/api/v3/machine_translation/matx_translate
         doubao-streaming-asr-2.0:
           session_ttl: 10m
           endpoint: wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async
         doubao-streaming-asr-2.0-concurrent:
           session_ttl: 10m
           endpoint: wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async
-        doubao-interpreting-2.0:
-          session_ttl: 10m
-          endpoint: wss://openspeech.bytedance.com/api/v4/ast/v2/translate
         doubao-audio:
+          max_output_tokens: 4096
           voices: [zh_female_vv_jupiter_bigtts, zh_female_xiaohe_jupiter_bigtts, zh_male_yunzhou_jupiter_bigtts, zh_male_xiaotian_jupiter_bigtts]
           session_ttl: 10m
           realtime_session:

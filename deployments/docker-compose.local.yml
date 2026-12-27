@@ -1,18 +1,31 @@
+# For a first look: one process with SQLite and files on a volume, without authentication and
+# therefore only reachable from this computer. Projects and hard budgets need the dev stack.
+
 services:
   polaris:
     build:
       context: .
       dockerfile: deployments/Dockerfile
     ports:
-      - "${POLARIS_PORT:-8080}:8080"
+      - "127.0.0.1:${POLARIS_PORT:-8080}:8080"
     volumes:
       - ./config/polaris.yaml:/etc/polaris/polaris.yaml:ro
       - polarisdata:/var/lib/polaris
+    env_file: deployments/providers.env
     environment:
-      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      POLARIS_HOST: 0.0.0.0 # inside the container
       POLARIS_STORE_DSN: /var/lib/polaris/polaris.db
-    command: ["--config", "/etc/polaris/polaris.yaml"]
+      POLARIS_FILES_BLOB_STORE: disk
+      POLARIS_FILES_DISK_PATH: /var/lib/polaris/files
+    read_only: true
+    tmpfs:
+      - /tmp:size=${POLARIS_TEMP_STORAGE_SIZE:-2g},mode=1777 # uploads and videos in transfer
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    stop_grace_period: 30s # shutdown_timeout + 15s
+    logging:
+      driver: json-file
+      options: { max-size: 10m, max-file: "3" }
     restart: unless-stopped
 
 volumes:

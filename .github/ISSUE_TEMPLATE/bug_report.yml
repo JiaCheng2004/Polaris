@@ -10,7 +10,7 @@ body:
     id: version
     attributes:
       label: Polaris version
-      placeholder: "v1.0.0 or commit SHA"
+      placeholder: "v0.1.0 or full commit SHA"
     validations:
       required: true
   - type: textarea
@@ -27,6 +27,23 @@ body:
       description: A minimal request or config that reproduces the issue.
     validations:
       required: true
+  - type: dropdown
+    id: deployment
+    attributes:
+      label: Deployment profile
+      options:
+        - Evaluation / local
+        - Production / project-scoped
+        - Custom or unknown
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment and operation
+      description: Installation method, OS/architecture, provider, model, route or operation, and request ID when available.
+    validations:
+      required: true
   - type: textarea
     id: config
     attributes:
@@ -37,5 +54,12 @@ body:
     id: logs
     attributes:
       label: Logs
-      description: Relevant log output (redact keys and prompts).
+      description: Relevant structured logs or upstream error metadata. Redact credentials, prompts, file contents, and personal data.
       render: shell
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: Sensitive-data check
+      options:
+        - label: I removed API keys, provider credentials, tokens, prompts, uploaded content, and personal data.
+          required: true

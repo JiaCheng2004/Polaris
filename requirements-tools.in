@@ -1,0 +1,3 @@
+# Workflows and shell scripts (make workflow-check). Lock file: scripts/ci/requirements.sh --write
+shellcheck-py==0.12.0.1
+zizmor==1.33.1

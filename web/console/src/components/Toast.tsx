@@ -1,64 +1,59 @@
-import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import { X } from "@phosphor-icons/react";
 
-type ToastKind = "info" | "success" | "error";
+type ToastKind = "success" | "error";
 interface Toast {
   id: number;
   kind: ToastKind;
   message: string;
 }
 interface ToastCtx {
-  push: (message: string, kind?: ToastKind) => void;
+  push: (message: string, kind: ToastKind) => void;
 }
 const Ctx = createContext<ToastCtx | null>(null);
 let seq = 1;
 
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
-  const push = useCallback((message: string, kind: ToastKind = "info") => {
+  const timers = useRef(new Map<number, ReturnType<typeof setTimeout>>());
+  const remove = useCallback((id: number) => {
+    const timer = timers.current.get(id);
+    if (timer) clearTimeout(timer);
+    timers.current.delete(id);
+    setToasts((items) => items.filter((item) => item.id !== id));
+  }, []);
+  const push = useCallback((message: string, kind: ToastKind) => {
     const id = seq++;
     setToasts((t) => [...t, { id, kind, message }]);
-    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 4200);
+    timers.current.set(id, setTimeout(() => remove(id), 4200));
+  }, [remove]);
+  useEffect(() => () => {
+    for (const timer of timers.current.values()) clearTimeout(timer);
+    timers.current.clear();
   }, []);
   const value = useMemo(() => ({ push }), [push]);
   return (
     <Ctx.Provider value={value}>
       {children}
-      <div
-        style={{
-          position: "fixed",
-          right: 16,
-          bottom: 16,
-          display: "flex",
-          flexDirection: "column",
-          gap: 8,
-          zIndex: 80,
-        }}
-      >
-        {toasts.map((t) => (
-          <div
-            key={t.id}
-            role="status"
-            className="num"
-            style={{
-              padding: "10px 14px",
-              borderRadius: "var(--radius-1)",
-              border: "1px solid var(--border-strong)",
-              background: "var(--surface-1)",
-              color:
-                t.kind === "error"
-                  ? "var(--danger)"
-                  : t.kind === "success"
-                    ? "var(--status-good)"
-                    : "var(--text-1)",
-              boxShadow: "var(--shadow-pop)",
-              fontSize: 13,
-              maxWidth: 360,
-            }}
-          >
-            {t.message}
-          </div>
-        ))}
-      </div>
+      {/* A dialog makes everything in #root inert: clicks there would hit the dialog's backdrop. */}
+      {createPortal(
+        <div className="toast-region" aria-label="Notifications">
+          {toasts.map((t) => (
+            <div
+              key={t.id}
+              role={t.kind === "error" ? "alert" : "status"}
+              className={`toast toast-${t.kind}`}
+            >
+              <span>{t.message}</span>
+              <button type="button" className="toast-close" onClick={() => remove(t.id)} aria-label="Dismiss notification">
+                <X size={14} aria-hidden />
+              </button>
+            </div>
+          ))}
+        </div>,
+        document.body
+      )}
     </Ctx.Provider>
   );
 }

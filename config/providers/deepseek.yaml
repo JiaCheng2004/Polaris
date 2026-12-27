@@ -1,7 +1,8 @@
-version: 2
+version: 3
 
 providers:
   deepseek:
+    deployment_id: deepseek-default
     credentials:
       api_key: ${DEEPSEEK_API_KEY}
     transport:
@@ -9,12 +10,13 @@ providers:
       timeout: 120s
       retry:
         max_attempts: 3
-        backoff: exponential
         initial_delay: 1s
     models:
       use: [deepseek-chat, deepseek-reasoner, deepseek-v4-flash, deepseek-v4-pro]
       overrides:
         deepseek-chat:
-          context_window: 64000
+          context_window: 1000000
+          max_output_tokens: 384000
         deepseek-reasoner:
-          context_window: 64000
+          context_window: 1000000
+          max_output_tokens: 384000

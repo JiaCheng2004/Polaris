@@ -1,0 +1,29 @@
+version: 1
+models:
+  bedrock/global.amazon.nova-2-lite-v1:0:
+    source: https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrock/current/us-east-1/index.json
+    effective_from: 2026-12-23
+    notes: Global cross-region inference from us-east-1. A geographic profile such as us.amazon.nova-2-lite-v1:0 costs 10% more.
+    pricing: { input_per_mtok: 0.30, output_per_mtok: 2.50, cache_read_per_mtok: 0.075, cache_write_5m_per_mtok: 0 }
+    tiers:
+      batch: { multiplier: 0.5 }
+      flex: { multiplier: 0.5 }
+      priority: { multiplier: 1.75 }
+
+  bedrock/amazon.nova-pro-v1:0:
+    source: https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrock/current/us-east-1/index.json
+    effective_from: 2026-12-23
+    notes: Rates of us-east-1. Other regions can differ.
+    pricing: { input_per_mtok: 0.80, output_per_mtok: 3.20, cache_read_per_mtok: 0.20, cache_write_5m_per_mtok: 0 }
+    tiers:
+      batch: { multiplier: 0.5 }
+      flex: { multiplier: 0.5 }
+      priority: { multiplier: 1.75 }
+
+  bedrock/amazon.titan-embed-text-v2:0:
+    source: https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrock/current/us-east-1/index.json
+    effective_from: 2026-12-23
+    notes: Rates of us-east-1. Other regions can differ.
+    pricing: { input_per_mtok: 0.02 }
+    tiers:
+      batch: { multiplier: 0.5 }

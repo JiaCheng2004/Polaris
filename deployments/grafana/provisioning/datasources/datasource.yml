@@ -5,5 +5,5 @@ datasources:
     uid: prometheus
     type: prometheus
     access: proxy
-    url: http://prometheus:9090
+    url: http://polaris:9090
     isDefault: true

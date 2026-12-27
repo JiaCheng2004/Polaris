@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/JiaCheng2004/Polaris/internal/config"
+	"github.com/JiaCheng2004/Polaris/internal/contracttest"
 	"github.com/JiaCheng2004/Polaris/internal/gateway"
 	gwmiddleware "github.com/JiaCheng2004/Polaris/internal/gateway/middleware"
 	"github.com/JiaCheng2004/Polaris/internal/modality"
@@ -31,7 +32,7 @@ func TestSDKSmokeAgainstPolarisEngine(t *testing.T) {
 				"id":"chatcmpl-1",
 				"object":"chat.completion",
 				"created":1744329600,
-				"model":"gpt-4o",
+				"model":"gpt-6.2-sol",
 				"choices":[{"index":0,"message":{"role":"assistant","content":"Hello from Polaris"},"finish_reason":"stop"}],
 				"usage":{"prompt_tokens":20,"completion_tokens":6,"total_tokens":26}
 			}`))
@@ -89,7 +90,7 @@ func TestSDKSmokeAgainstPolarisEngine(t *testing.T) {
 			}
 		case "/video.mp4":
 			w.Header().Set("Content-Type", "video/mp4")
-			_, _ = w.Write([]byte("video-bytes"))
+			_, _ = w.Write([]byte{0, 0, 0, 0x18, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm', 0, 0, 0, 1})
 		case "/v1/audio/speech":
 			w.Header().Set("Content-Type", "audio/mpeg")
 			_, _ = w.Write([]byte("ID3"))
@@ -114,25 +115,30 @@ func TestSDKSmokeAgainstPolarisEngine(t *testing.T) {
 			ReadTimeout:     30 * time.Second,
 			WriteTimeout:    30 * time.Second,
 			ShutdownTimeout: 5 * time.Second,
+			MaxBodyBytes:    config.DefaultMaxBodyBytes,
 		},
 		Auth: config.AuthConfig{
 			Mode: config.AuthModeMultiUser,
 		},
+		Security: config.SecurityConfig{TokenSigning: config.KeySetConfig{
+			ActiveKeyID: "test-primary",
+			Keys:        map[string]string{"test-primary": "0123456789abcdef0123456789abcdef"},
+		}},
 		Cache: config.CacheConfig{
 			Driver: "memory",
 			RateLimit: config.RateLimitConfig{
 				Enabled: true,
 				Default: "20/min",
-				Window:  "sliding",
 			},
 		},
+		Reliability: config.Default().Reliability,
 		Providers: map[string]config.ProviderConfig{
 			"openai": {
 				APIKey:  "sk-openai",
 				BaseURL: upstream.URL + "/v1",
 				Timeout: time.Second,
 				Models: map[string]config.ModelConfig{
-					"gpt-4o": {
+					"gpt-6.2-sol": {
 						Modality:     modality.ModalityChat,
 						Capabilities: []modality.Capability{modality.CapabilityStreaming, modality.CapabilityJSONMode},
 					},
@@ -140,11 +146,11 @@ func TestSDKSmokeAgainstPolarisEngine(t *testing.T) {
 						Modality:   modality.ModalityEmbed,
 						Dimensions: 1536,
 					},
-					"gpt-image-1": {
+					"gpt-image-2.6-flare": {
 						Modality:     modality.ModalityImage,
 						Capabilities: []modality.Capability{modality.CapabilityGeneration, modality.CapabilityEditing},
 					},
-					"tts-1": {
+					"speech-model": {
 						Modality:     modality.ModalityVoice,
 						Capabilities: []modality.Capability{modality.CapabilityTTS},
 						Voices:       []string{"nova"},
@@ -175,12 +181,12 @@ func TestSDKSmokeAgainstPolarisEngine(t *testing.T) {
 		},
 		Routing: config.RoutingConfig{
 			Aliases: map[string]string{
-				"default-chat":      "openai/gpt-4o",
-				"default-embed":     "openai/text-embedding-3-small",
-				"default-image":     "openai/gpt-image-1",
-				"default-video":     "bytedance/seedance-2.0",
-				"default-voice-tts": "openai/tts-1",
-				"default-voice-stt": "openai/whisper-1",
+				"default-chat":          "openai/gpt-6.2-sol",
+				"default-embed":         "openai/text-embedding-3-small",
+				"default-image":         "openai/gpt-image-2.6-flare",
+				"default-video":         "bytedance/seedance-2.0",
+				"default-speech":        "openai/speech-model",
+				"default-transcription": "openai/whisper-1",
 			},
 		},
 		Observability: config.ObservabilityConfig{
@@ -237,7 +243,7 @@ func TestSDKSmokeAgainstPolarisEngine(t *testing.T) {
 	engine, err := gateway.NewEngine(gateway.Dependencies{
 		Config:        cfg,
 		Logger:        slog.New(slog.NewTextHandler(io.Discard, nil)),
-		Store:         sqliteStore,
+		Persistence:   gateway.NewEvaluationPersistence(sqliteStore),
 		Cache:         cache.NewMemory(),
 		Registry:      registry,
 		RequestLogger: requestLogger,
@@ -246,7 +252,7 @@ func TestSDKSmokeAgainstPolarisEngine(t *testing.T) {
 		t.Fatalf("gateway.NewEngine() error = %v", err)
 	}
 
-	server := httptest.NewServer(engine)
+	server := httptest.NewServer(contracttest.Handler(t, engine))
 	defer server.Close()
 
 	adminClient := newTestClient(t, server.URL, WithAPIKey(adminRawKey))
@@ -278,7 +284,7 @@ func TestSDKSmokeAgainstPolarisEngine(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateChatCompletion() error = %v", err)
 	}
-	if chatResponse.Model != "openai/gpt-4o" {
+	if chatResponse.Model != "openai/gpt-6.2-sol" {
 		t.Fatalf("unexpected chat response %#v", chatResponse)
 	}
 
@@ -307,7 +313,7 @@ func TestSDKSmokeAgainstPolarisEngine(t *testing.T) {
 	imageEditResponse, err := userClient.EditImage(context.Background(), &ImageEditRequest{
 		Model:          "default-image",
 		Prompt:         "make it brighter",
-		Image:          []byte("png-bytes"),
+		Image:          []byte("\x89PNG\r\n\x1a\n"),
 		ImageFilename:  "input.png",
 		ResponseFormat: "b64_json",
 	})
@@ -352,7 +358,7 @@ func TestSDKSmokeAgainstPolarisEngine(t *testing.T) {
 	}
 
 	audioResponse, err := userClient.CreateSpeech(context.Background(), &SpeechRequest{
-		Model: "default-voice-tts",
+		Model: "default-speech",
 		Input: "Hello",
 		Voice: "nova",
 	})
@@ -364,7 +370,7 @@ func TestSDKSmokeAgainstPolarisEngine(t *testing.T) {
 	}
 
 	transcriptionResponse, err := userClient.CreateTranscription(context.Background(), &TranscriptionRequest{
-		Model:          "default-voice-stt",
+		Model:          "default-transcription",
 		File:           []byte("wav-bytes"),
 		Filename:       "sample.wav",
 		ResponseFormat: "json",

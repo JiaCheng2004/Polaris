@@ -1,24 +1,37 @@
 package bytedance
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"math"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/JiaCheng2004/Polaris/internal/apierror"
 	"github.com/JiaCheng2004/Polaris/internal/modality"
+	"github.com/JiaCheng2004/Polaris/internal/provider/core"
+	"github.com/JiaCheng2004/Polaris/internal/provider/mediaresponse"
+	"github.com/JiaCheng2004/Polaris/internal/transport"
 )
 
 const bytedanceVideoTasksPath = "/contents/generations/tasks"
 
 type VideoAdapter struct {
-	client   *Client
-	model    string
-	endpoint string
+	client           *Client
+	model            string
+	endpoint         string
+	assetClient      videoAssetClient
+	maxMetadataBytes int64
+	maxVideoBytes    int64
+}
+
+type videoAssetClient interface {
+	ValidateURL(string) error
+	Get(context.Context, string) (*http.Response, error)
 }
 
 type videoTaskRequest struct {
@@ -49,9 +62,10 @@ type videoContentMedia struct {
 
 func NewVideoAdapter(client *Client, model string, endpoint string) *VideoAdapter {
 	return &VideoAdapter{
-		client:   client,
-		model:    model,
-		endpoint: endpoint,
+		client:      client,
+		model:       model,
+		endpoint:    endpoint,
+		assetClient: newBytedanceAssetClient(client, endpoint),
 	}
 }
 
@@ -67,15 +81,28 @@ func (a *VideoAdapter) Generate(ctx context.Context, req *modality.VideoRequest)
 		payload.GenerateAudio = &req.WithAudio
 	}
 
-	raw, err := a.requestJSON(ctx, http.MethodPost, bytedanceVideoTasksPath, payload)
+	raw, err := a.requestJSONValidate(ctx, http.MethodPost, bytedanceVideoTasksPath, payload, func(raw map[string]any) error {
+		if firstPopulatedString(raw, "id", "task_id", "taskId", "data.id", "data.task_id") == "" {
+			return apierror.InvalidResponse("ByteDance did not return a video task id.")
+		}
+		if rawStatus := firstPopulatedString(raw, "status", "state", "data.status", "data.state"); rawStatus != "" {
+			status := normalizeVideoTaskState(rawStatus)
+			switch status {
+			case "queued", "processing", "completed", "failed":
+			default:
+				return apierror.InvalidResponse("ByteDance returned a video job with an invalid status.")
+			}
+			if status == "completed" && normalizeVideoResult(firstPopulatedMap(raw, "content", "result", "output", "data.content", "data.result", "data.output")) == nil {
+				return apierror.InvalidResponse("ByteDance returned a completed video job without a result.")
+			}
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
 
 	jobID := firstPopulatedString(raw, "id", "task_id", "taskId", "data.id", "data.task_id")
-	if jobID == "" {
-		return nil, apierror.NewError(http.StatusBadGateway, "provider_error", "provider_invalid_response", "", "ByteDance did not return a video task id.")
-	}
 	status := normalizeVideoTaskState(firstPopulatedString(raw, "status", "state", "data.status", "data.state"))
 	if status == "" {
 		status = "queued"
@@ -90,7 +117,22 @@ func (a *VideoAdapter) Generate(ctx context.Context, req *modality.VideoRequest)
 }
 
 func (a *VideoAdapter) GetStatus(ctx context.Context, jobID string) (*modality.VideoStatus, error) {
-	raw, err := a.requestJSON(ctx, http.MethodGet, bytedanceVideoTasksPath+"/"+jobID, nil)
+	raw, err := a.requestJSONValidate(ctx, http.MethodGet, bytedanceVideoTasksPath+"/"+url.PathEscape(jobID), nil, func(raw map[string]any) error {
+		rawStatus := firstPopulatedString(raw, "status", "state", "data.status", "data.state")
+		status := normalizeVideoTaskState(rawStatus)
+		switch status {
+		case "queued", "processing", "completed", "failed":
+		default:
+			return apierror.InvalidResponse("ByteDance returned a video job with an invalid status.")
+		}
+		if status == "completed" {
+			resultContent := firstPopulatedMap(raw, "content", "result", "output", "data.content", "data.result", "data.output")
+			if normalizeVideoResult(resultContent) == nil {
+				return apierror.InvalidResponse("ByteDance returned a completed video job without a result.")
+			}
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -104,9 +146,6 @@ func (a *VideoAdapter) GetStatus(ctx context.Context, jobID string) (*modality.V
 	result := normalizeVideoResult(resultContent)
 	videoErr := normalizeVideoError(raw)
 
-	if status == "completed" && result == nil {
-		return nil, apierror.NewError(http.StatusBadGateway, "provider_error", "provider_invalid_response", "", "ByteDance returned a completed video job without a result.")
-	}
 	if status == "failed" && videoErr == nil {
 		videoErr = &modality.VideoError{
 			Type:    "provider_error",
@@ -128,7 +167,7 @@ func (a *VideoAdapter) GetStatus(ctx context.Context, jobID string) (*modality.V
 }
 
 func (a *VideoAdapter) Cancel(ctx context.Context, jobID string) error {
-	resp, err := a.client.RawRequest(ctx, http.MethodDelete, a.endpoint, bytedanceVideoTasksPath+"/"+jobID, nil)
+	resp, err := a.request(ctx, http.MethodDelete, bytedanceVideoTasksPath+"/"+url.PathEscape(jobID), nil)
 	if err != nil {
 		return err
 	}
@@ -143,27 +182,37 @@ func (a *VideoAdapter) Cancel(ctx context.Context, jobID string) error {
 	case http.StatusNotFound:
 		return apierror.NewError(http.StatusNotFound, "invalid_request_error", "job_not_found", "id", "Video job was not found.")
 	case http.StatusConflict:
-		return apierror.NewError(http.StatusConflict, "invalid_request_error", "job_immutable", "id", "Completed or failed video jobs cannot be cancelled.")
+		return apierror.NewError(http.StatusConflict, "conflict_error", "job_immutable", "id", "Completed or failed video jobs cannot be cancelled.")
 	default:
-		return a.client.apiError(resp)
+		return a.client.core.ResponseError(resp)
 	}
 }
 
 func (a *VideoAdapter) Download(ctx context.Context, jobID string, status *modality.VideoStatus) (*modality.VideoAsset, error) {
 	if status == nil || status.Result == nil || strings.TrimSpace(status.Result.VideoURL) == "" {
-		return nil, apierror.NewError(http.StatusBadGateway, "provider_error", "provider_invalid_response", "", "ByteDance did not return a downloadable video URL.")
+		return nil, apierror.InvalidResponse("ByteDance did not return a downloadable video URL.")
+	}
+	assetURL := strings.TrimSpace(status.Result.VideoURL)
+	if a.assetClient == nil || a.assetClient.ValidateURL(assetURL) != nil {
+		return nil, invalidBytedanceAssetURL()
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, status.Result.VideoURL, nil)
+	// The asset request is intentionally credential-free. An operator-configured
+	// provider origin uses its trusted transport with redirects disabled; every
+	// other provider-authored URL uses redirect revalidation and public-IP-pinned
+	// DNS resolution.
+	resp, err := a.assetClient.Get(ctx, assetURL)
 	if err != nil {
-		return nil, fmt.Errorf("build bytedance video download request: %w", err)
-	}
-	resp, err := a.client.httpClient.Do(req)
-	if err != nil {
+		if transport.IsUnsafeURL(err) {
+			return nil, invalidBytedanceAssetURL()
+		}
 		return nil, translateTransportError(err, "ByteDance")
 	}
+	bodyOwned := false
 	defer func() {
-		_ = resp.Body.Close()
+		if !bodyOwned {
+			_ = resp.Body.Close()
+		}
 	}()
 
 	if resp.StatusCode == http.StatusGone {
@@ -172,24 +221,26 @@ func (a *VideoAdapter) Download(ctx context.Context, jobID string, status *modal
 	if resp.StatusCode >= http.StatusBadRequest {
 		return nil, apierror.NewError(http.StatusBadGateway, "provider_error", "provider_download_failed", "", "ByteDance video download failed.")
 	}
-
-	data, err := io.ReadAll(resp.Body)
+	fallbackContentType := core.FirstNonEmpty(status.Result.ContentType, "video/mp4")
+	stream, err := mediaresponse.PrepareVideoStream(
+		resp,
+		mediaresponse.EffectiveLimit(a.maxVideoBytes, mediaresponse.DefaultVideoBytes),
+		"ByteDance",
+		fallbackContentType,
+	)
+	bodyOwned = true
 	if err != nil {
-		return nil, apierror.NewError(http.StatusBadGateway, "provider_error", "provider_invalid_response", "", "ByteDance returned an invalid video asset.")
-	}
-
-	contentType := strings.TrimSpace(resp.Header.Get("Content-Type"))
-	if contentType == "" {
-		contentType = firstNonEmpty(status.Result.ContentType, "video/mp4")
+		return nil, err
 	}
 	return &modality.VideoAsset{
-		Data:        data,
-		ContentType: contentType,
+		Body:          stream.Body,
+		ContentLength: stream.ContentLength,
+		ContentType:   stream.ContentType,
 	}, nil
 }
 
-func (a *VideoAdapter) requestJSON(ctx context.Context, method string, path string, body any) (map[string]any, error) {
-	resp, err := a.client.RawRequest(ctx, method, a.endpoint, path, body)
+func (a *VideoAdapter) requestJSONValidate(ctx context.Context, method string, path string, body any, validate func(map[string]any) error) (map[string]any, error) {
+	resp, err := a.request(ctx, method, path, body)
 	if err != nil {
 		return nil, err
 	}
@@ -201,19 +252,78 @@ func (a *VideoAdapter) requestJSON(ctx context.Context, method string, path stri
 		return nil, apierror.NewError(http.StatusNotFound, "invalid_request_error", "job_not_found", "id", "Video job was not found.")
 	}
 	if resp.StatusCode >= http.StatusBadRequest {
-		return nil, a.client.apiError(resp)
+		return nil, a.client.core.ResponseError(resp)
+	}
+	if err := mediaresponse.ValidateContentType(resp.Header.Get("Content-Type"), "ByteDance", "video metadata response", "application/json", "text/json"); err != nil {
+		transport.MarkProviderResponseFailure(resp.Body, err)
+		return nil, err
 	}
 
-	bodyBytes, err := io.ReadAll(resp.Body)
+	bodyBytes, err := mediaresponse.ReadAll(
+		resp.Body,
+		resp.ContentLength,
+		mediaresponse.EffectiveLimit(a.maxMetadataBytes, mediaresponse.DefaultMetadataBytes),
+		"ByteDance",
+		"video metadata response",
+	)
 	if err != nil {
-		return nil, apierror.NewError(http.StatusBadGateway, "provider_error", "provider_invalid_response", "", "ByteDance returned an invalid video response.")
+		return nil, err
 	}
 
 	var raw map[string]any
-	if err := json.Unmarshal(bodyBytes, &raw); err != nil {
-		return nil, apierror.NewError(http.StatusBadGateway, "provider_error", "provider_invalid_response", "", "ByteDance returned an invalid JSON response.")
+	decoder := json.NewDecoder(bytes.NewReader(bodyBytes))
+	decoder.UseNumber()
+	if err := decoder.Decode(&raw); err != nil {
+		responseErr := apierror.InvalidResponse("ByteDance returned an invalid JSON response.")
+		transport.MarkProviderResponseFailure(resp.Body, responseErr)
+		return nil, responseErr
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		responseErr := apierror.InvalidResponse("ByteDance returned an invalid JSON response.")
+		transport.MarkProviderResponseFailure(resp.Body, responseErr)
+		return nil, responseErr
+	}
+	if err := transport.ValidateResponse(resp.Body, func() error {
+		if validate == nil {
+			return nil
+		}
+		return validate(raw)
+	}); err != nil {
+		return nil, err
 	}
 	return raw, nil
+}
+
+func (a *VideoAdapter) request(ctx context.Context, method, path string, body any) (*http.Response, error) {
+	var payload []byte
+	var err error
+	if body != nil {
+		payload, err = json.Marshal(body)
+		if err != nil {
+			return nil, fmt.Errorf("marshal bytedance video request: %w", err)
+		}
+	}
+	contentType := ""
+	if payload != nil {
+		contentType = "application/json"
+	}
+	return a.client.core.Do(ctx, transport.Request{
+		Method:      method,
+		Path:        joinURL(a.client.resolveBaseURL(a.endpoint), path),
+		Body:        payload,
+		ContentType: contentType,
+		Accept:      "application/json",
+	})
+}
+
+func invalidBytedanceAssetURL() error {
+	return apierror.NewError(
+		http.StatusBadGateway,
+		"provider_error",
+		"provider_asset_url_invalid",
+		"",
+		"ByteDance returned an unsafe or invalid video asset URL.",
+	)
 }
 
 func buildVideoContent(req *modality.VideoRequest) []videoContentInput {
@@ -316,17 +426,13 @@ func isStructuredMediaReference(value string) bool {
 func normalizeVideoTaskState(value string) string {
 	switch strings.ToLower(strings.TrimSpace(value)) {
 	case "", "queued", "submitted", "pending", "created":
-		return "queued"
-	case "processing", "running", "in_progress", "in-progress":
-		return "processing"
+		return modality.VideoQueued
 	case "succeeded", "success", "completed", "done":
-		return "completed"
-	case "failed", "error":
-		return "failed"
-	case "cancelled", "canceled":
-		return "failed"
+		return modality.VideoCompleted
+	case "failed", "error", "expired", "cancelled", "canceled":
+		return modality.VideoFailed
 	default:
-		return strings.ToLower(strings.TrimSpace(value))
+		return modality.VideoProcessing
 	}
 }
 
@@ -335,7 +441,7 @@ func normalizeVideoProgress(value float64) float64 {
 		return 0
 	}
 	if value > 1 {
-		value = value / 100
+		value /= 100
 	}
 	if value > 1 {
 		return 1
@@ -355,7 +461,7 @@ func normalizeVideoResult(raw map[string]any) *modality.VideoResult {
 	return &modality.VideoResult{
 		VideoURL:    videoURL,
 		AudioURL:    audioURL,
-		ContentType: firstNonEmpty(firstPopulatedString(raw, "mime_type", "content_type"), "video/mp4"),
+		ContentType: core.FirstNonEmpty(firstPopulatedString(raw, "mime_type", "content_type"), "video/mp4"),
 		Duration:    int(math.Round(firstPopulatedFloat(raw, "duration", "duration_seconds"))),
 		Width:       int(math.Round(firstPopulatedFloat(raw, "width"))),
 		Height:      int(math.Round(firstPopulatedFloat(raw, "height"))),
@@ -377,20 +483,17 @@ func normalizeVideoError(raw map[string]any) *modality.VideoError {
 	}
 
 	return &modality.VideoError{
-		Type:    firstNonEmpty(firstPopulatedString(errorMap, "type"), "provider_error"),
+		Type:    core.FirstNonEmpty(firstPopulatedString(errorMap, "type"), "provider_error"),
 		Code:    firstPopulatedString(errorMap, "code"),
-		Message: firstNonEmpty(firstPopulatedString(errorMap, "message"), "ByteDance video generation failed."),
+		Message: core.FirstNonEmpty(firstPopulatedString(errorMap, "message"), "ByteDance video generation failed."),
 	}
 }
 
 func firstPopulatedString(raw map[string]any, keys ...string) string {
 	for _, key := range keys {
 		if value, ok := lookupPath(raw, key); ok {
-			switch typed := value.(type) {
-			case string:
-				if strings.TrimSpace(typed) != "" {
-					return typed
-				}
+			if typed, ok := value.(string); ok && strings.TrimSpace(typed) != "" {
+				return typed
 			}
 		}
 	}
@@ -426,7 +529,7 @@ func firstPopulatedMap(raw map[string]any, keys ...string) map[string]any {
 
 func lookupPath(raw map[string]any, key string) (any, bool) {
 	current := any(raw)
-	for _, part := range strings.Split(key, ".") {
+	for part := range strings.SplitSeq(key, ".") {
 		asMap, ok := current.(map[string]any)
 		if !ok {
 			return nil, false

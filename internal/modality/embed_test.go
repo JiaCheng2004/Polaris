@@ -82,3 +82,13 @@ func TestEmbeddingValuesJSONRoundTrip(t *testing.T) {
 		}
 	})
 }
+
+func TestNewEmbeddingValues(t *testing.T) {
+	vector := []float32{3, 4}
+	if values := NewEmbeddingValues(vector, "float"); values.Base64 != "" || len(values.Float32) != 2 {
+		t.Errorf("numbers = %+v", values)
+	}
+	if values := NewEmbeddingValues(vector, "base64"); values.Float32 != nil || values.Base64 != "AABAQAAAgEA=" {
+		t.Errorf("base64 = %+v, want little-endian float32 values", values)
+	}
+}

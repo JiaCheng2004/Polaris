@@ -1,99 +1,115 @@
-import { useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { listModels } from "../api/resources";
-import { useConn } from "../state/connection";
-import { ErrorNote, PageHeader, Panel, Spinner, Tag } from "../components/ui";
+import { useState } from "react";
+import type { Model } from "@jiacheng2004/polaris";
+import { useModels } from "../api/queries";
 import { DataTable, type Column } from "../components/DataTable";
-import type { Model } from "../api/types";
+import { FilterRow } from "../components/Filters";
+import { ErrorNote, PageHeader, Panel, Spinner, Tag } from "../components/ui";
+
+const MAX_CAPABILITIES = 5;
+
+const COLUMNS: Column<Model>[] = [
+  {
+    key: "id",
+    header: "Model",
+    render: (model) => (
+      <div>
+        <div className="num" style={{ fontSize: 12 }}>{model.id}</div>
+        {model.display_name && (
+          <div style={{ fontSize: 12, color: "var(--text-3)" }}>{model.display_name}</div>
+        )}
+      </div>
+    ),
+  },
+  { key: "modality", header: "Modality", render: (model) => <Tag>{model.modality}</Tag> },
+  {
+    key: "capabilities",
+    header: "Capabilities",
+    render: (model) => (
+      <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
+        {model.capabilities?.slice(0, MAX_CAPABILITIES).map((capability) => (
+          <Tag key={capability}>{capability}</Tag>
+        ))}
+      </div>
+    ),
+  },
+  { key: "status", header: "Status", render: (model) => <span className="meta">{model.status ?? "—"}</span> },
+  {
+    key: "verification",
+    header: "Verification",
+    render: (model) => <span className="meta">{model.verification_class ?? "—"}</span>,
+  },
+  {
+    key: "tier",
+    header: "Cost / Latency",
+    render: (model) => (
+      <span className="meta">
+        {model.cost_tier ?? "—"} / {model.latency_tier ?? "—"}
+      </span>
+    ),
+  },
+  {
+    key: "resolves",
+    header: "Resolves to",
+    render: (model) =>
+      model.resolves_to ? (
+        <span className="num" style={{ fontSize: 12 }}>{model.resolves_to}</span>
+      ) : (
+        <span className="meta">exact</span>
+      ),
+  },
+];
 
 export function Models() {
-  const conn = useConn();
   const [search, setSearch] = useState("");
   const [modality, setModality] = useState("");
-  const q = useQuery({ queryKey: ["models", conn.baseURL], queryFn: () => listModels(conn) });
+  const query = useModels();
 
-  const models = q.data ?? [];
-  const modalities = useMemo(
-    () => Array.from(new Set(models.map((m) => m.modality).filter(Boolean))).sort() as string[],
-    [models]
+  const models = query.data ?? [];
+  const modalities = [...new Set(models.map((model) => model.modality))].sort();
+  const matches = models.filter(
+    (model) => (modality === "" || model.modality === modality) && contains(model, search.trim().toLowerCase())
   );
-  const filtered = models.filter((m) => {
-    if (modality && m.modality !== modality) return false;
-    if (search) {
-      const s = search.toLowerCase();
-      return (
-        m.id.toLowerCase().includes(s) ||
-        (m.display_name ?? "").toLowerCase().includes(s) ||
-        (m.family_id ?? "").toLowerCase().includes(s)
-      );
-    }
-    return true;
-  });
-
-  const cols: Column<Model>[] = [
-    {
-      key: "id",
-      header: "Model",
-      render: (m) => (
-        <div>
-          <div className="num" style={{ fontSize: 12 }}>{m.id}</div>
-          {m.display_name && <div style={{ fontSize: 12, color: "var(--text-3)" }}>{m.display_name}</div>}
-        </div>
-      ),
-    },
-    { key: "modality", header: "Modality", render: (m) => <Tag>{m.modality ?? "—"}</Tag> },
-    {
-      key: "caps",
-      header: "Capabilities",
-      render: (m) => (
-        <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
-          {(m.capabilities ?? []).slice(0, 5).map((c) => (
-            <Tag key={c}>{c}</Tag>
-          ))}
-        </div>
-      ),
-    },
-    { key: "status", header: "Status", render: (m) => <span className="meta">{m.status ?? "—"}</span> },
-    { key: "verif", header: "Verification", render: (m) => <span className="meta">{m.verification_class ?? "—"}</span> },
-    {
-      key: "tier",
-      header: "Cost / Latency",
-      render: (m) => (
-        <span className="meta">
-          {m.cost_tier ?? "—"} / {m.latency_tier ?? "—"}
-        </span>
-      ),
-    },
-    {
-      key: "resolves",
-      header: "Resolves to",
-      render: (m) => (m.resolves_to ? <span className="num" style={{ fontSize: 12 }}>{m.resolves_to}</span> : <span className="meta">exact</span>),
-    },
-  ];
 
   return (
     <div>
       <PageHeader title="Models" />
 
-      <div style={{ display: "flex", gap: 10, marginBottom: 14, flexWrap: "wrap" }}>
-        <input className="input" placeholder="Search id, name, family…" value={search} onChange={(e) => setSearch(e.target.value)} style={{ maxWidth: 280 }} />
-        <select className="select" value={modality} onChange={(e) => setModality(e.target.value)} style={{ maxWidth: 180 }}>
+      <FilterRow>
+        <input
+          className="input"
+          aria-label="Search models"
+          placeholder="Search id, name, family…"
+          value={search}
+          onChange={(event) => setSearch(event.target.value)}
+          style={{ maxWidth: 280 }}
+        />
+        <select
+          className="select"
+          aria-label="Modality"
+          value={modality}
+          onChange={(event) => setModality(event.target.value)}
+          style={{ maxWidth: 180 }}
+        >
           <option value="">All modalities</option>
-          {modalities.map((m) => (
-            <option key={m} value={m}>
-              {m}
+          {modalities.map((option) => (
+            <option key={option} value={option}>
+              {option}
             </option>
           ))}
         </select>
-      </div>
+      </FilterRow>
 
-      {q.isLoading && <Spinner />}
-      {q.isError && <ErrorNote message={(q.error as Error).message} />}
-      {q.data && (
+      {query.isPending && <Spinner />}
+      {query.isError && <ErrorNote message={query.error.message} />}
+      {query.data && (
         <Panel>
-          <DataTable columns={cols} rows={filtered} rowKey={(m) => m.id} empty="No models match the filter." />
+          <DataTable columns={COLUMNS} rows={matches} rowKey={(model) => model.id} empty="No models match the filter." />
         </Panel>
       )}
     </div>
   );
+}
+
+function contains(model: Model, text: string): boolean {
+  return [model.id, model.display_name, model.family_id].some((value) => value?.toLowerCase().includes(text));
 }

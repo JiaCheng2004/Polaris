@@ -1,109 +1,229 @@
 {
   "entries": [
     {
+      "rule_id": "G101",
+      "file": "internal/protocol/v1/usage.go",
+      "symbol": "UsageDimensionInputTextTokens",
+      "snippet": "UsageDimensionInputTextTokens = \"tokens.input.text\"",
+      "rationale": "Canonical non-secret usage taxonomy identifier; gosec's credential heuristic matches the word tokens in this public wire value.",
+      "owner": "@JiaCheng2004",
+      "expires_on": "2026-10-31"
+    },
+    {
+      "rule_id": "G101",
+      "file": "internal/protocol/v1/usage.go",
+      "symbol": "UsageDimensionOutputTextTokens",
+      "snippet": "UsageDimensionOutputTextTokens = \"tokens.output.text\"",
+      "rationale": "Canonical non-secret usage taxonomy identifier; gosec's credential heuristic matches the word tokens in this public wire value.",
+      "owner": "@JiaCheng2004",
+      "expires_on": "2026-10-31"
+    },
+    {
+      "rule_id": "G101",
+      "file": "internal/protocol/v1/usage.go",
+      "symbol": "UsageDimensionCacheReadTokens",
+      "snippet": "UsageDimensionCacheReadTokens = \"tokens.cache.read\"",
+      "rationale": "Canonical non-secret usage taxonomy identifier; gosec's credential heuristic matches the word tokens in this public wire value.",
+      "owner": "@JiaCheng2004",
+      "expires_on": "2026-10-31"
+    },
+    {
+      "rule_id": "G101",
+      "file": "internal/protocol/v1/usage.go",
+      "symbol": "UsageDimensionCacheWriteTokens",
+      "snippet": "UsageDimensionCacheWriteTokens = \"tokens.cache.write\"",
+      "rationale": "Canonical non-secret usage taxonomy identifier; gosec's credential heuristic matches the word tokens in this public wire value.",
+      "owner": "@JiaCheng2004",
+      "expires_on": "2026-10-31"
+    },
+    {
       "rule_id": "G115",
       "file": "internal/provider/common/safeconv/safeconv.go",
       "symbol": "Uint32FromInt32Bits",
       "snippet": "return uint32(value)",
-      "rationale": "Intentional protocol two's-complement bit reinterpretation; callers use this only for signed 32-bit wire fields."
+      "rationale": "Intentional protocol two's-complement bit reinterpretation; callers use this only for signed 32-bit wire fields.",
+      "owner": "@JiaCheng2004",
+      "expires_on": "2026-10-31"
     },
     {
       "rule_id": "G115",
       "file": "internal/provider/common/safeconv/safeconv.go",
       "symbol": "Int32FromUint32Bits",
       "snippet": "return int32(value)",
-      "rationale": "Intentional protocol two's-complement bit reinterpretation when decoding signed 32-bit wire fields."
+      "rationale": "Intentional protocol two's-complement bit reinterpretation when decoding signed 32-bit wire fields.",
+      "owner": "@JiaCheng2004",
+      "expires_on": "2026-10-31"
     },
     {
       "rule_id": "G115",
       "file": "internal/provider/common/safeconv/safeconv.go",
       "symbol": "Int16FromUint16Bits",
       "snippet": "return int16(value)",
-      "rationale": "Intentional PCM16 two's-complement reinterpretation from little-endian unsigned bytes to signed samples."
+      "rationale": "Intentional PCM16 two's-complement reinterpretation from little-endian unsigned bytes to signed samples.",
+      "owner": "@JiaCheng2004",
+      "expires_on": "2026-10-31"
     },
     {
       "rule_id": "G115",
       "file": "internal/provider/common/safeconv/safeconv.go",
       "symbol": "Uint16FromInt16Bits",
       "snippet": "return uint16(value)",
-      "rationale": "Intentional PCM16 two's-complement reinterpretation from signed samples to little-endian unsigned bytes."
+      "rationale": "Intentional PCM16 two's-complement reinterpretation from signed samples to little-endian unsigned bytes.",
+      "owner": "@JiaCheng2004",
+      "expires_on": "2026-10-31"
     },
     {
       "rule_id": "G115",
       "file": "internal/provider/common/safeconv/safeconv.go",
       "symbol": "LowByteFromInt16Bits",
       "snippet": "return byte(value)",
-      "rationale": "Intentional low-byte extraction while serializing PCM16 samples; high byte is written separately."
+      "rationale": "Intentional low-byte extraction while serializing PCM16 samples; high byte is written separately.",
+      "owner": "@JiaCheng2004",
+      "expires_on": "2026-10-31"
     },
     {
       "rule_id": "G304",
-      "file": "scripts/securitycheck/main.go",
-      "symbol": "readRepoFile",
-      "snippet": "return os.ReadFile(cleanPath)",
-      "rationale": "Developer-only security checker reads paths only after cleanRepoPath confines them to the repository root."
+      "file": "cmd/polaris/bootstrap_state.go",
+      "symbol": "readProjectBootstrapState",
+      "snippet": "file, err := os.Open(path)",
+      "rationale": "The path is explicitly selected by the operator through --bootstrap-output. Recovery rejects symlinks and devices, requires a regular owner-only mode-0600 file, and enforces a 16 KiB bound before strict field decoding.",
+      "owner": "@JiaCheng2004",
+      "expires_on": "2026-10-31"
+    },
+    {
+      "rule_id": "G304",
+      "file": "cmd/polaris/bootstrap_state.go",
+      "symbol": "writeProjectBootstrapState",
+      "snippet": "file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)",
+      "rationale": "The operator explicitly selects --bootstrap-output. Creation is exclusive, never follows an existing path, uses mode 0600, bounds the encoded document, fsyncs before database bootstrap, and removes incomplete output on failure.",
+      "owner": "@JiaCheng2004",
+      "expires_on": "2026-10-31"
+    },
+    {
+      "rule_id": "G304",
+      "file": "internal/store/cache/redis.go",
+      "symbol": "readTLSMaterial",
+      "snippet": "file, err := os.Open(path)",
+      "rationale": "The path is explicitly supplied by the trusted operator as Valkey CA or mTLS material. Startup requires a regular file and caps every read at 4 MiB before parsing certificates and keys.",
+      "owner": "@JiaCheng2004",
+      "expires_on": "2026-10-31"
     },
     {
       "rule_id": "G304",
       "file": "internal/pricing/loader.go",
       "symbol": "Load",
       "snippet": "data, err := os.ReadFile(path)",
-      "rationale": "Operator-supplied pricing override path from config; same trust model as the gateway's own config file. Loaded once at startup and on hot-reload via the file watcher."
+      "rationale": "Operator-supplied pricing override path from config; same trust model as the gateway's own config file. Loaded once at startup and on hot-reload via the file watcher.",
+      "owner": "@JiaCheng2004",
+      "expires_on": "2026-10-31"
+    },
+    {
+      "rule_id": "G304",
+      "file": "internal/config/v3.go",
+      "symbol": "readExpandedConfig",
+      "snippet": "file, err := os.Open(path)",
+      "rationale": "The path is the operator-selected root config or an import resolved from that config. Config traversal canonicalizes paths, rejects cycles, and caps depth, file count, per-file bytes, and aggregate bytes before decoding.",
+      "owner": "@JiaCheng2004",
+      "expires_on": "2026-10-31"
+    },
+    {
+      "rule_id": "G304",
+      "file": "internal/provider/googlevertex/client.go",
+      "symbol": "tokenSourceFactoryFromFile",
+      "snippet": "file, err := os.Open(path)",
+      "rationale": "The credential path is supplied only by the trusted operator configuration. The reader requires a non-empty regular file, enforces a byte limit, and accepts only validated Google service-account or external-account envelopes.",
+      "owner": "@JiaCheng2004",
+      "expires_on": "2026-10-31"
     },
     {
       "rule_id": "G304",
       "file": "internal/store/blob/disk.go",
       "symbol": "Get",
       "snippet": "file, err := os.Open(path)",
-      "rationale": "Blob keys are confined by pathForKey with filepath.Clean, absolute-path rejection, parent traversal rejection, and filepath.Rel verification before opening under the configured blob root."
+      "rationale": "Blob keys are confined by pathForKey with filepath.Clean, absolute-path rejection, parent traversal rejection, and filepath.Rel verification before opening under the configured blob root.",
+      "owner": "@JiaCheng2004",
+      "expires_on": "2026-10-31"
+    },
+    {
+      "rule_id": "G304",
+      "file": "internal/store/blob/s3.go",
+      "symbol": "readS3TLSMaterial",
+      "snippet": "file, err := os.Open(filename)",
+      "rationale": "The path is explicitly supplied by the trusted operator as S3 CA or mTLS material. Client construction requires a regular file, caps every read at 1 MiB, parses only certificate/key material, and retains an immutable in-memory TLS configuration.",
+      "owner": "@JiaCheng2004",
+      "expires_on": "2026-10-31"
     },
     {
       "rule_id": "G704",
       "file": "tests/e2e/live_smoke_harness.go",
       "symbol": "requireOllama",
       "snippet": "req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+\"/api/tags\", nil)",
-      "rationale": "E2E harness validates OLLAMA_BASE_URL as localhost, loopback, or private-network before constructing the dev-only request."
+      "rationale": "E2E harness validates OLLAMA_BASE_URL as localhost, loopback, or private-network before constructing the dev-only request.",
+      "owner": "@JiaCheng2004",
+      "expires_on": "2026-10-31"
     },
     {
       "rule_id": "G704",
       "file": "tests/e2e/live_smoke_harness.go",
       "symbol": "requireOllama",
       "snippet": "resp, err := http.DefaultClient.Do(req)",
-      "rationale": "E2E harness validates OLLAMA_BASE_URL as localhost, loopback, or private-network before executing the dev-only request."
+      "rationale": "E2E harness validates OLLAMA_BASE_URL as localhost, loopback, or private-network before executing the dev-only request.",
+      "owner": "@JiaCheng2004",
+      "expires_on": "2026-10-31"
     },
     {
       "rule_id": "G704",
-      "file": "internal/transport/safeclient.go",
-      "symbol": "Do",
-      "snippet": "return c.client.Do(req)",
-      "rationale": "The SSRF-guarded outbound client (moved here from internal/gateway/middleware/ssrf.go) validates scheme and denylisted hosts before executing requests, uses a custom DialContext that resolves the host and rejects private/reserved IPs, and revalidates every redirect."
+      "file": "internal/transport/long_body.go",
+      "symbol": "DoLongBody",
+      "snippet": "resp, err := requestClient.Do(prepared)",
+      "rationale": "DoLongBody only changes transfer-timeout behavior on an already-constructed internal request and client. Endpoint trust is enforced before this boundary: operator provider URLs pass profile-aware configuration validation, while runtime media URLs use the SSRF client with redirect revalidation and public-IP dialing.",
+      "owner": "@JiaCheng2004",
+      "expires_on": "2026-10-31"
     },
     {
       "rule_id": "G704",
       "file": "internal/mcp/client.go",
       "symbol": "do",
       "snippet": "httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url, bytes.NewReader(reqBody))",
-      "rationale": "The MCP JSON-RPC client requests the operator-configured MCP binding upstream_url (set through the control-plane admin API), the same trust model as configured provider base URLs."
+      "rationale": "The MCP JSON-RPC client requests the operator-configured MCP binding upstream_url (set through the control-plane admin API), the same trust model as configured provider base URLs.",
+      "owner": "@JiaCheng2004",
+      "expires_on": "2026-10-31"
     },
     {
       "rule_id": "G704",
       "file": "internal/mcp/client.go",
       "symbol": "do",
       "snippet": "resp, err := c.http.Do(httpReq)",
-      "rationale": "The MCP JSON-RPC client requests the operator-configured MCP binding upstream_url (set through the control-plane admin API), the same trust model as configured provider base URLs."
+      "rationale": "The MCP JSON-RPC client requests the operator-configured MCP binding upstream_url (set through the control-plane admin API), the same trust model as configured provider base URLs.",
+      "owner": "@JiaCheng2004",
+      "expires_on": "2026-10-31"
+    },
+    {
+      "rule_id": "G404",
+      "file": "internal/transport/retry.go",
+      "symbol": "backoff",
+      "snippet": "return time.Duration(rand.Int64())",
+      "rationale": "math/rand supplies non-cryptographic full jitter for the maximum representable duration without an overflowing upper-bound calculation; retry timing is not a secret or security token.",
+      "owner": "@JiaCheng2004",
+      "expires_on": "2026-10-31"
     },
     {
       "rule_id": "G404",
       "file": "internal/transport/retry.go",
       "symbol": "backoff",
       "snippet": "return time.Duration(rand.Int64N(int64(ceil) + 1))",
-      "rationale": "math/rand is used only to jitter retry backoff durations; jitter is non-cryptographic by design and crypto/rand would add cost without any security benefit here."
+      "rationale": "math/rand is used only to jitter retry backoff durations; jitter is non-cryptographic by design and crypto/rand would add cost without any security benefit here.",
+      "owner": "@JiaCheng2004",
+      "expires_on": "2026-10-31"
     },
     {
       "rule_id": "G202",
       "file": "internal/store/postgres/adminanalytics.go",
       "symbol": "ListAuditEvents",
-      "snippet": "query += fmt.Sprintf(",
-      "rationale": "Only the positional placeholder index (len(args)) is formatted into the SQL; the LIMIT value itself is appended to args and passed as a bound parameter to QueryContext, never concatenated as a literal."
+      "snippet": "query += fmt.Sprintf(\" ORDER BY created_at DESC, id DESC LIMIT $%d\", len(args))",
+      "rationale": "Only the positional placeholder index (len(args)) is formatted into the SQL; the LIMIT value itself is appended to args and passed as a bound parameter to QueryContext, never concatenated as a literal.",
+      "owner": "@JiaCheng2004",
+      "expires_on": "2026-10-31"
     }
   ]
 }

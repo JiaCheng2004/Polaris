@@ -2,8 +2,9 @@
 https://gateway.example.com.*
 http://localhost.*
 https://polaris.example.com.*
-# The published docs site (self-referential; may not exist until first deploy).
-https://jiacheng2004.github.io/Polaris.*
 # Hosts that rate-limit unauthenticated CI checkers (links are known-good).
 https://pkg.go.dev.*
 https://bestpractices.dev.*
+https://www.npmjs.com.*
+# The workflow that checks the links publishes this site afterwards.
+https://jiacheng2004.github.io/Polaris.*

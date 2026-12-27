@@ -1,0 +1,11 @@
+Polaris TypeScript SDK third-party notices
+==========================================
+
+This file is generated from the exact npm package lock. It inventories only
+production dependencies whose code is distributed with this artifact; build-
+time and test-only packages are intentionally excluded.
+
+Dependency inventory
+--------------------
+
+No third-party runtime dependencies are bundled in this package.

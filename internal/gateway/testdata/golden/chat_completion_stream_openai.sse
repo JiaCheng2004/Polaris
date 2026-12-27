@@ -10,7 +10,7 @@ data: {
   ],
   "created": "<redacted>",
   "id": "chatcmpl-golden",
-  "model": "openai/gpt-4o",
+  "model": "openai/gpt-6.2-sol",
   "object": "chat.completion.chunk"
 }
 
@@ -20,17 +20,37 @@ data: {
       "delta": {
         "content": "pong"
       },
+      "finish_reason": null,
+      "index": 0
+    }
+  ],
+  "created": "<redacted>",
+  "id": "chatcmpl-golden",
+  "model": "openai/gpt-6.2-sol",
+  "object": "chat.completion.chunk"
+}
+
+data: {
+  "choices": [
+    {
+      "delta": {},
       "finish_reason": "stop",
       "index": 0
     }
   ],
   "created": "<redacted>",
   "id": "chatcmpl-golden",
-  "model": "openai/gpt-4o",
+  "model": "openai/gpt-6.2-sol",
   "object": "chat.completion.chunk",
   "usage": {
     "completion_tokens": 1,
+    "completion_tokens_details": {
+      "reasoning_tokens": 0
+    },
     "prompt_tokens": 1,
+    "prompt_tokens_details": {
+      "cached_tokens": 0
+    },
     "source": "provider_reported",
     "total_tokens": 2
   }

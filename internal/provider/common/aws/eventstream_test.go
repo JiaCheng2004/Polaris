@@ -1,38 +1,67 @@
-package aws
+package aws_test
 
 import (
 	"bytes"
-	"encoding/binary"
-	"hash/crc32"
+	"errors"
+	"io"
 	"testing"
+
+	"github.com/JiaCheng2004/Polaris/internal/provider/common/aws"
+	"github.com/JiaCheng2004/Polaris/internal/provider/common/aws/awstest"
 )
 
-func TestReadEventStreamPayload(t *testing.T) {
+func TestReadMessageReturnsHeadersAndPayload(t *testing.T) {
 	t.Parallel()
 
-	want := []byte(`{"messageStart":{"role":"assistant"}}`)
-	frame := encodeEventStreamFrame(t, want)
-
-	got, err := ReadEventStreamPayload(bytes.NewReader(frame))
+	const payload = `{"role":"assistant"}`
+	message, err := aws.ReadMessage(bytes.NewReader(awstest.Event("messageStart", payload)))
 	if err != nil {
-		t.Fatalf("ReadEventStreamPayload() error = %v", err)
+		t.Fatalf("ReadMessage() error = %v", err)
 	}
-	if string(got) != string(want) {
-		t.Fatalf("payload = %q, want %q", got, want)
+	if message.Event() != "messageStart" || message.Exception() != "" || string(message.Payload) != payload {
+		t.Fatalf("message = event %q exception %q payload %s", message.Event(), message.Exception(), message.Payload)
+	}
+
+	exception, err := aws.ReadMessage(bytes.NewReader(awstest.Exception("throttlingException", `{"message":"slow down"}`)))
+	if err != nil {
+		t.Fatalf("ReadMessage() error = %v", err)
+	}
+	if exception.Event() != "" || exception.Exception() != "throttlingException" {
+		t.Fatalf("exception = event %q exception %q", exception.Event(), exception.Exception())
 	}
 }
 
-func encodeEventStreamFrame(t *testing.T, payload []byte) []byte {
-	t.Helper()
+func TestReadMessageDistinguishesCleanEOFFromTruncation(t *testing.T) {
+	t.Parallel()
 
-	headersLength := 0
-	totalLength := 16 + headersLength + len(payload)
-	frame := make([]byte, totalLength)
+	if _, err := aws.ReadMessage(bytes.NewReader(nil)); !errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("empty reader error = %v, want clean EOF", err)
+	}
+	frame := awstest.Event("messageStart", `{"role":"assistant"}`)
+	for size := 1; size < len(frame); size++ {
+		if _, err := aws.ReadMessage(bytes.NewReader(frame[:size])); !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Fatalf("%d of %d bytes: error = %v, want unexpected EOF", size, len(frame), err)
+		}
+	}
+}
 
-	binary.BigEndian.PutUint32(frame[0:4], uint32(totalLength))
-	binary.BigEndian.PutUint32(frame[4:8], uint32(headersLength))
-	binary.BigEndian.PutUint32(frame[8:12], crc32.ChecksumIEEE(frame[0:8]))
-	copy(frame[12:12+len(payload)], payload)
-	binary.BigEndian.PutUint32(frame[len(frame)-4:], crc32.ChecksumIEEE(frame[:len(frame)-4]))
-	return frame
+func TestReadMessageRejectsCorruption(t *testing.T) {
+	t.Parallel()
+
+	frame := awstest.Event("messageStart", `{"role":"assistant"}`)
+	for position := range frame {
+		corrupt := bytes.Clone(frame)
+		corrupt[position] ^= 0xff
+		if _, err := aws.ReadMessage(bytes.NewReader(corrupt)); err == nil {
+			t.Fatalf("flipping byte %d went unnoticed", position)
+		}
+	}
+}
+
+func FuzzReadMessage(f *testing.F) {
+	f.Add(awstest.Event("messageStart", `{"role":"assistant"}`))
+	f.Add(awstest.Frame(nil))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		_, _ = aws.ReadMessage(bytes.NewReader(data))
+	})
 }

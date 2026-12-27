@@ -1,0 +1,37 @@
+{
+  "format_version": 1,
+  "manifest": {
+    "provider_id": "google",
+    "distribution_tier": "core",
+    "adapter_revision": "unverified-pre1",
+    "surfaces": [
+      {
+        "name": "generate_content",
+        "upstream_revision": "unverified",
+        "stability": "preview",
+        "operations": [
+          {"key":"interactions.text.unary","models":{"family":"google-chat-models"},"features":[{"feature":"text","mode":"native"}],"certification":{"status":"quarantined"}},
+          {"key":"interactions.text.stream","models":{"family":"google-chat-models"},"features":[{"feature":"text","mode":"native"},{"feature":"streaming","mode":"native"}],"certification":{"status":"quarantined"}},
+          {"key":"images.generate","models":{"family":"google-image-models"},"features":[{"feature":"text_to_image","mode":"native"}],"certification":{"status":"quarantined"}},
+          {"key":"images.edit","models":{"family":"google-image-models"},"features":[{"feature":"image_guidance","mode":"native"}],"certification":{"status":"quarantined"}}
+        ]
+      },
+      {
+        "name": "embed_content",
+        "upstream_revision": "unverified",
+        "stability": "preview",
+        "operations": [
+          {"key":"embeddings.create","models":{"family":"google-embedding-models"},"features":[{"feature":"embedding","mode":"native"}],"certification":{"status":"quarantined"}}
+        ]
+      },
+      {
+        "name": "files",
+        "upstream_revision": "unverified",
+        "stability": "preview",
+        "operations": [
+          {"key":"files.materialize","models":{"family":"google-file-capable-models"},"features":[{"feature":"provider_file","mode":"native"}],"certification":{"status":"quarantined"}}
+        ]
+      }
+    ]
+  }
+}

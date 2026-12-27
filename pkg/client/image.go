@@ -3,13 +3,73 @@ package client
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
-	"mime/multipart"
 	"net/http"
-	"net/textproto"
-	"strings"
+	"strconv"
 )
+
+// ImageGenerationRequest says what the images should show. Models differ in the
+// values of Size, Quality, and Style that they accept, and refuse options that
+// they do not know.
+type ImageGenerationRequest struct {
+	Model           string          `json:"model"`
+	Routing         *RoutingOptions `json:"routing,omitempty"`
+	Prompt          string          `json:"prompt"`
+	N               int             `json:"n,omitempty"`
+	Size            string          `json:"size,omitempty"`
+	Quality         string          `json:"quality,omitempty"`
+	Style           string          `json:"style,omitempty"`
+	ResponseFormat  string          `json:"response_format,omitempty"`  // url, b64_json
+	ReferenceImages []string        `json:"reference_images,omitempty"` // addresses or data URIs
+}
+
+// ImageEditRequest says how to change an image, which is a PNG, JPEG, or WebP
+// file. Mask is a PNG file whose transparent parts are to be changed.
+type ImageEditRequest struct {
+	Model            string
+	Routing          *RoutingOptions
+	Prompt           string
+	Image            []byte
+	ImageFilename    string
+	ImageContentType string
+	Mask             []byte
+	MaskFilename     string
+	MaskContentType  string
+	N                int
+	Size             string
+	ResponseFormat   string // url, b64_json
+}
+
+// ImageResponse has the images that a model has made.
+type ImageResponse struct {
+	Created int64         `json:"created"`
+	Data    []ImageResult `json:"data"`
+	// Usage is set by models that are billed by tokens.
+	Usage *ImageUsage `json:"usage,omitempty"`
+}
+
+// ImageResult is one image, as an address or as Base64.
+type ImageResult struct {
+	URL     string `json:"url,omitempty"`
+	B64JSON string `json:"b64_json,omitempty"`
+	// RevisedPrompt is the prompt that the model has really followed.
+	RevisedPrompt string `json:"revised_prompt,omitempty"`
+}
+
+// ImageUsage has the token counts of a request for images.
+type ImageUsage struct {
+	InputTokens         int               `json:"input_tokens"`
+	InputTokensDetails  ImageTokenDetails `json:"input_tokens_details"`
+	OutputTokens        int               `json:"output_tokens"`
+	OutputTokensDetails ImageTokenDetails `json:"output_tokens_details"`
+	TotalTokens         int               `json:"total_tokens"`
+}
+
+// ImageTokenDetails says how many tokens are for text and how many for images.
+type ImageTokenDetails struct {
+	TextTokens  int `json:"text_tokens"`
+	ImageTokens int `json:"image_tokens"`
+}
 
 // GenerateImage generates an image.
 func (c *Client) GenerateImage(ctx context.Context, req *ImageGenerationRequest) (*ImageResponse, error) {
@@ -29,112 +89,39 @@ func (c *Client) EditImage(ctx context.Context, req *ImageEditRequest) (*ImageRe
 	if req == nil {
 		return nil, fmt.Errorf("request is required")
 	}
-
-	var body bytes.Buffer
-	writer := multipart.NewWriter(&body)
-
-	writeField := func(name string, value string) error {
-		if strings.TrimSpace(value) == "" {
-			return nil
-		}
-		return writer.WriteField(name, value)
-	}
-
-	if err := writeField("model", req.Model); err != nil {
-		return nil, fmt.Errorf("write model field: %w", err)
-	}
-	if err := writeRoutingField(writer, req.Routing); err != nil {
-		return nil, fmt.Errorf("write routing field: %w", err)
-	}
-	if err := writeField("prompt", req.Prompt); err != nil {
-		return nil, fmt.Errorf("write prompt field: %w", err)
-	}
+	form := newMultipartForm()
+	form.field("model", req.Model)
+	form.jsonField("routing", req.Routing)
+	form.field("prompt", req.Prompt)
 	if req.N > 0 {
-		if err := writeField("n", fmt.Sprintf("%d", req.N)); err != nil {
-			return nil, fmt.Errorf("write n field: %w", err)
-		}
+		form.field("n", strconv.Itoa(req.N))
 	}
-	if err := writeField("size", req.Size); err != nil {
-		return nil, fmt.Errorf("write size field: %w", err)
-	}
-	if err := writeField("response_format", req.ResponseFormat); err != nil {
-		return nil, fmt.Errorf("write response_format field: %w", err)
-	}
-	if err := writeMultipartFile(writer, "image", defaultFilename(req.ImageFilename, "image.png"), defaultContentType(req.ImageContentType, req.Image), req.Image); err != nil {
-		return nil, err
-	}
+	form.field("size", req.Size)
+	form.field("response_format", req.ResponseFormat)
+	form.file("image", firstNonEmpty(req.ImageFilename, "image.png"), req.ImageContentType, req.Image)
 	if len(req.Mask) > 0 {
-		if err := writeMultipartFile(writer, "mask", defaultFilename(req.MaskFilename, "mask.png"), defaultContentType(req.MaskContentType, req.Mask), req.Mask); err != nil {
-			return nil, err
-		}
-	}
-	if err := writer.Close(); err != nil {
-		return nil, fmt.Errorf("close multipart body: %w", err)
+		form.file("mask", firstNonEmpty(req.MaskFilename, "mask.png"), req.MaskContentType, req.Mask)
 	}
 
-	resp, err := c.do(ctx, http.MethodPost, "/v1/images/edits", nil, bytes.NewReader(body.Bytes()), writer.FormDataContentType(), "application/json")
+	resp, err := c.postForm(ctx, "/v1/images/edits", "application/json", form)
 	if err != nil {
 		return nil, err
 	}
-	defer func() {
-		_ = resp.Body.Close()
-	}()
-
-	if resp.StatusCode >= http.StatusBadRequest {
-		return nil, decodeAPIErrorResponse(resp)
-	}
-
+	defer func() { _ = resp.Body.Close() }()
 	var response ImageResponse
-	if err := json.NewDecoder(resp.Body).Decode(&response); err != nil {
-		return nil, fmt.Errorf("decode image edit response: %w", err)
+	if err := c.decodeJSON(resp, &response); err != nil {
+		return nil, err
 	}
 	return &response, nil
 }
 
-func writeMultipartFile(writer *multipart.Writer, fieldName string, filename string, contentType string, data []byte) error {
-	header := make(textproto.MIMEHeader)
-	header.Set("Content-Disposition", fmt.Sprintf(`form-data; name="%s"; filename="%s"`, fieldName, filename))
-	if strings.TrimSpace(contentType) != "" {
-		header.Set("Content-Type", contentType)
-	}
-
-	part, err := writer.CreatePart(header)
+func (c *Client) postForm(ctx context.Context, path string, accept string, form *multipartForm) (*http.Response, error) {
+	body, err := form.finish()
 	if err != nil {
-		return fmt.Errorf("create multipart part %s: %w", fieldName, err)
+		return nil, err
 	}
-	if _, err := part.Write(data); err != nil {
-		return fmt.Errorf("write multipart part %s: %w", fieldName, err)
-	}
-	return nil
-}
-
-func defaultFilename(filename string, fallback string) string {
-	if strings.TrimSpace(filename) == "" {
-		return fallback
-	}
-	return filename
-}
-
-func defaultContentType(contentType string, data []byte) string {
-	if strings.TrimSpace(contentType) != "" {
-		return contentType
-	}
-	if len(data) == 0 {
-		return ""
-	}
-	return http.DetectContentType(data)
-}
-
-func writeRoutingField(writer *multipart.Writer, routing *RoutingOptions) error {
-	if routing == nil {
-		return nil
-	}
-	payload, err := json.Marshal(routing)
-	if err != nil {
-		return fmt.Errorf("marshal routing JSON: %w", err)
-	}
-	if string(payload) == "null" || string(payload) == "{}" {
-		return nil
-	}
-	return writer.WriteField("routing", string(payload))
+	return c.do(ctx, call{
+		method: http.MethodPost, url: c.endpoint(path, nil), accept: accept,
+		contentType: form.writer.FormDataContentType(), body: bytes.NewReader(body),
+	})
 }

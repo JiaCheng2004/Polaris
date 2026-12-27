@@ -7,7 +7,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/JiaCheng2004/Polaris/internal/apierror"
 	"github.com/JiaCheng2004/Polaris/internal/modality"
+	"github.com/JiaCheng2004/Polaris/internal/transport"
 )
 
 type ImageAdapter struct {
@@ -64,7 +66,9 @@ func (a *ImageAdapter) Generate(ctx context.Context, req *modality.ImageRequest)
 	}
 
 	var response imageResponse
-	if err := a.client.JSON(ctx, a.endpoint, "/images/generations", payload, &response); err != nil {
+	if err := a.client.JSONValidate(ctx, a.endpoint, "/images/generations", payload, &response, func() error {
+		return validateBytedanceImageResponse(response)
+	}, transport.WithLongBody()); err != nil {
 		return nil, err
 	}
 	return normalizeImageResponse(response, req.Model, a.model), nil
@@ -73,7 +77,7 @@ func (a *ImageAdapter) Generate(ctx context.Context, req *modality.ImageRequest)
 func (a *ImageAdapter) Edit(ctx context.Context, req *modality.ImageEditRequest) (*modality.ImageResponse, error) {
 	references := []string{dataURI(req.ImageType, req.Image)}
 	if len(req.Mask) > 0 {
-		references = append(references, dataURI(req.MaskType, req.Mask))
+		references = append(references, dataURI("image/png", req.Mask))
 	}
 
 	payload := imageRequest{
@@ -89,7 +93,9 @@ func (a *ImageAdapter) Edit(ctx context.Context, req *modality.ImageEditRequest)
 	}
 
 	var response imageResponse
-	if err := a.client.JSON(ctx, a.endpoint, "/images/generations", payload, &response); err != nil {
+	if err := a.client.JSONValidate(ctx, a.endpoint, "/images/generations", payload, &response, func() error {
+		return validateBytedanceImageResponse(response)
+	}, transport.WithLongBody()); err != nil {
 		return nil, err
 	}
 	return normalizeImageResponse(response, req.Model, a.model), nil
@@ -146,4 +152,21 @@ func normalizeImageResponse(response imageResponse, canonicalModel string, fallb
 		Created: created,
 		Data:    items,
 	}
+}
+
+func validateBytedanceImageResponse(response imageResponse) error {
+	if len(response.Data) == 0 {
+		return apierror.InvalidResponse("ByteDance returned an image response without image data.")
+	}
+	for _, item := range response.Data {
+		if strings.TrimSpace(item.URL) == "" && strings.TrimSpace(item.B64JSON) == "" {
+			return apierror.InvalidResponse("ByteDance returned an image item without image data.")
+		}
+		if strings.TrimSpace(item.B64JSON) != "" {
+			if _, err := base64.StdEncoding.DecodeString(item.B64JSON); err != nil {
+				return apierror.InvalidResponse("ByteDance returned invalid inline image data.")
+			}
+		}
+	}
+	return nil
 }

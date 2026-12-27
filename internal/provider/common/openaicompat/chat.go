@@ -1,217 +1,220 @@
 package openaicompat
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
-	"fmt"
-	"io"
+	"net/http"
 	"strings"
 	"time"
 
 	"github.com/JiaCheng2004/Polaris/internal/apierror"
 	"github.com/JiaCheng2004/Polaris/internal/modality"
 	"github.com/JiaCheng2004/Polaris/internal/provider/common/chattools"
+	"github.com/JiaCheng2004/Polaris/internal/provider/common/streaming"
 	"github.com/JiaCheng2004/Polaris/internal/provider/core"
+	"github.com/JiaCheng2004/Polaris/internal/transport"
 )
 
-type RequestTranslator func(req *modality.ChatRequest, stream bool, providerModel string) any
+const chatPath = "/chat/completions"
 
+// ChatAdapter serves one model through the chat completions API.
 type ChatAdapter struct {
-	client     *Client
-	model      string
-	translator RequestTranslator
+	client *Client
+	model  string
 }
 
-func NewChatAdapter(client *Client, model string, translator RequestTranslator) *ChatAdapter {
-	return &ChatAdapter{
-		client:     client,
-		model:      model,
-		translator: translator,
-	}
+func NewChatAdapter(client *Client, model string) *ChatAdapter {
+	return &ChatAdapter{client: client, model: model}
 }
 
 func (a *ChatAdapter) Complete(ctx context.Context, req *modality.ChatRequest) (*modality.ChatResponse, error) {
-	payload := a.translateRequest(req, false)
-
-	var response modality.ChatResponse
-	if err := a.client.JSON(ctx, "/chat/completions", payload, &response); err != nil {
-		return nil, err
-	}
-
-	NormalizeChatResponse(&response, req.Model, a.model)
-	return &response, nil
-}
-
-func (a *ChatAdapter) Stream(ctx context.Context, req *modality.ChatRequest) (<-chan modality.ChatChunk, error) {
-	payload := a.translateRequest(req, true)
-
-	resp, err := a.client.Stream(ctx, "/chat/completions", payload)
+	payload, err := a.request(req, false)
 	if err != nil {
 		return nil, err
 	}
-
-	stream := make(chan modality.ChatChunk)
-	go func() {
-		defer close(stream)
-		defer func() {
-			_ = resp.Body.Close()
-		}()
-
-		if err := DecodeStream(a.client.ProviderName(), resp.Body, req.Model, a.model, stream); err != nil {
-			stream <- modality.ChatChunk{Err: err}
-		}
-	}()
-
-	return stream, nil
+	var wire Response
+	var response *modality.ChatResponse
+	if err := a.client.JSONValidate(ctx, http.MethodPost, chatPath, payload, &wire, func() (err error) {
+		response, err = wire.Canonical(a.client.ProviderName(), core.FirstNonEmpty(req.Model, a.model))
+		return err
+	}, transport.WithRetryable()); err != nil {
+		return nil, err
+	}
+	return response, nil
 }
 
-func (a *ChatAdapter) translateRequest(req *modality.ChatRequest, stream bool) any {
-	providerModel := ProviderModelName(req.Model, a.model)
-	if a.translator != nil {
-		return a.translator(req, stream, providerModel)
+func (a *ChatAdapter) Stream(ctx context.Context, req *modality.ChatRequest) (<-chan modality.ChatChunk, error) {
+	payload, err := a.request(req, true)
+	if err != nil {
+		return nil, err
 	}
-	payload := struct {
-		Model           string                   `json:"model"`
-		Messages        []modality.ChatMessage   `json:"messages"`
-		Temperature     *float64                 `json:"temperature,omitempty"`
-		TopP            *float64                 `json:"top_p,omitempty"`
-		MaxTokens       int                      `json:"max_tokens,omitempty"`
-		Stream          bool                     `json:"stream,omitempty"`
-		Tools           []map[string]any         `json:"tools,omitempty"`
-		ToolChoice      json.RawMessage          `json:"tool_choice,omitempty"`
-		ResponseFormat  *modality.ResponseFormat `json:"response_format,omitempty"`
-		Stop            []string                 `json:"stop,omitempty"`
-		ReasoningEffort string                   `json:"reasoning_effort,omitempty"`
-	}{
-		Model:           providerModel,
-		Messages:        append([]modality.ChatMessage(nil), req.Messages...),
-		Temperature:     req.Temperature,
-		TopP:            req.TopP,
-		MaxTokens:       req.MaxTokens,
-		Stream:          stream,
-		Tools:           chattools.OpenAITools(req.Tools),
-		ToolChoice:      req.ToolChoice,
-		ResponseFormat:  req.ResponseFormat,
-		Stop:            append([]string(nil), req.Stop...),
-		ReasoningEffort: modality.ReasoningEffort(req.Reasoning),
+	resp, err := a.client.Stream(ctx, http.MethodPost, chatPath, payload, transport.WithRetryable())
+	if err != nil {
+		return nil, err
 	}
-	return payload
+	provider := a.client.ProviderName()
+	return streaming.Decode(ctx, provider, resp.Body, modality.FailedChunk, func(dst chan<- modality.ChatChunk) error {
+		return DecodeStream(ctx, provider, resp.Body, core.FirstNonEmpty(req.Model, a.model), dst)
+	}), nil
 }
 
-func DecodeStream(providerName string, r io.Reader, canonicalModel string, fallbackModel string, dst chan<- modality.ChatChunk) error {
-	reader := bufio.NewReader(r)
-	var dataLines []string
-
-	flush := func() (bool, error) {
-		if len(dataLines) == 0 {
-			return false, nil
-		}
-		payload := strings.TrimSpace(strings.Join(dataLines, "\n"))
-		dataLines = nil
-		if payload == "" {
-			return false, nil
-		}
-		if payload == "[DONE]" {
-			return true, nil
-		}
-
-		var envelope struct {
-			Error *struct {
-				Message string `json:"message"`
-				Type    string `json:"type"`
-				Code    string `json:"code"`
-				Param   string `json:"param"`
-			} `json:"error"`
-			Message string `json:"message"`
-		}
-		if err := json.Unmarshal([]byte(payload), &envelope); err == nil && (envelope.Error != nil || strings.TrimSpace(envelope.Message) != "") {
-			message := strings.TrimSpace(envelope.Message)
-			if envelope.Error != nil && strings.TrimSpace(envelope.Error.Message) != "" {
-				message = envelope.Error.Message
-			}
-			if strings.TrimSpace(message) == "" {
-				message = providerName + " streaming request failed."
-			}
-			return false, apierror.NewError(502, "provider_error", "provider_stream_error", "", message)
-		}
-
-		var chunk modality.ChatChunk
-		if err := json.Unmarshal([]byte(payload), &chunk); err != nil {
-			return false, fmt.Errorf("decode %s stream chunk: %w", strings.ToLower(providerName), err)
-		}
-		NormalizeChatChunk(&chunk, canonicalModel, fallbackModel)
-		dst <- chunk
-		return false, nil
+func (a *ChatAdapter) request(req *modality.ChatRequest, stream bool) (*ChatRequest, error) {
+	request, err := NewChatRequest(a.client.ProviderName(), req, core.ProviderModelName(req.Model, a.model), stream)
+	if err != nil {
+		return nil, err
 	}
-
-	for {
-		line, err := reader.ReadString('\n')
-		if err != nil && len(line) == 0 {
-			if err == io.EOF {
-				_, flushErr := flush()
-				return flushErr
-			}
-			return fmt.Errorf("read %s stream: %w", strings.ToLower(providerName), err)
-		}
-
-		trimmed := strings.TrimRight(line, "\r\n")
-		if trimmed == "" {
-			done, flushErr := flush()
-			if flushErr != nil {
-				return flushErr
-			}
-			if done {
-				return nil
-			}
-		} else if strings.HasPrefix(trimmed, "data:") {
-			dataLines = append(dataLines, strings.TrimSpace(strings.TrimPrefix(trimmed, "data:")))
-		}
-
-		if err == io.EOF {
-			done, flushErr := flush()
-			if flushErr != nil {
-				return flushErr
-			}
-			if done {
-				return nil
-			}
-			return nil
-		}
+	request.ReasoningEffort, err = a.client.efforts.Translate(a.client.ProviderName(), request.Model, request.ReasoningEffort)
+	if err != nil {
+		return nil, err
 	}
+	if a.client.adjustRequest != nil {
+		a.client.adjustRequest(request)
+	}
+	return request, nil
 }
 
-func NormalizeChatResponse(response *modality.ChatResponse, canonicalModel string, fallbackModel string) {
-	if response.Object == "" {
-		response.Object = "chat.completion"
+// Response is a chat completion as providers send it. Some report a failure as
+// the body of a 200 response, or as one of its choices.
+type Response struct {
+	ID      string         `json:"id"`
+	Created int64          `json:"created"`
+	Choices []choice       `json:"choices"`
+	Usage   modality.Usage `json:"usage"`
+	Error   *WireError     `json:"error"`
+}
+
+type choice struct {
+	Index        int     `json:"index"`
+	Message      message `json:"message"`
+	FinishReason string  `json:"finish_reason"`
+	// OpenRouter reports a failed upstream here.
+	Error *WireError `json:"error"`
+}
+
+type message struct {
+	Content   *plainText          `json:"content"`
+	Refusal   string              `json:"refusal"`
+	ToolCalls []modality.ToolCall `json:"tool_calls"`
+}
+
+// Canonical validates the response and returns it in Polaris's form. model is
+// the ID clients use, which takes the place of the provider's own name.
+func (r *Response) Canonical(providerName, model string) (*modality.ChatResponse, error) {
+	if r.Error != nil {
+		return nil, r.Error.Reported(providerName)
+	}
+	if len(r.Choices) == 0 {
+		return nil, invalidResponse(providerName, "returned a chat response without choices.")
+	}
+	if negative(r.Usage) {
+		return nil, invalidResponse(providerName, "returned negative usage counters.")
+	}
+	response := &modality.ChatResponse{
+		ID:      r.ID,
+		Object:  "chat.completion",
+		Created: r.Created,
+		Model:   model,
+		Choices: make([]modality.ChatChoice, 0, len(r.Choices)),
+		Usage:   completeUsage(r.Usage),
 	}
 	if response.Created == 0 {
 		response.Created = time.Now().Unix()
 	}
-	if response.Model == "" || !strings.Contains(response.Model, "/") {
-		response.Model = FirstNonEmpty(canonicalModel, fallbackModel)
+	seen := make(map[int]bool, len(r.Choices))
+	for _, choice := range r.Choices {
+		if choice.Index < 0 || seen[choice.Index] {
+			return nil, invalidResponse(providerName, "returned a chat response with an invalid choice index.")
+		}
+		seen[choice.Index] = true
+		canonical, err := choice.canonical(providerName)
+		if err != nil {
+			return nil, err
+		}
+		response.Choices = append(response.Choices, canonical)
+	}
+	return response, nil
+}
+
+func (c choice) canonical(providerName string) (modality.ChatChoice, error) {
+	if c.Error != nil {
+		return modality.ChatChoice{}, c.Error.Reported(providerName)
+	}
+	switch c.FinishReason {
+	case "":
+		return modality.ChatChoice{}, invalidResponse(providerName, "returned an incomplete chat choice.")
+	case "error":
+		return modality.ChatChoice{}, (&WireError{}).Reported(providerName)
+	}
+	message := modality.ChatMessage{Role: "assistant", Refusal: c.Message.Refusal, ToolCalls: c.Message.ToolCalls}
+	if c.Message.Content != nil {
+		message.Content = modality.NewTextContent(string(*c.Message.Content))
+	}
+	for index := range message.ToolCalls {
+		call := &message.ToolCalls[index]
+		if strings.TrimSpace(call.Function.Name) == "" {
+			return modality.ChatChoice{}, invalidResponse(providerName, "returned a tool call without a function name.")
+		}
+		call.ID = core.FirstNonEmpty(call.ID, chattools.NewCallID())
+		call.Type = "function"
+		call.ExtraContent = nil // requests would not return it
+	}
+	return modality.ChatChoice{Index: c.Index, Message: message, FinishReason: finishReason(c.FinishReason)}, nil
+}
+
+// finishReason translates the names that some providers have for ordinary reasons.
+func finishReason(reason string) string {
+	switch reason {
+	case "eos", "end_turn":
+		return "stop"
+	case "model_length":
+		return "length"
+	case "function_call":
+		return "tool_calls"
+	default:
+		return reason
 	}
 }
 
-func NormalizeChatChunk(chunk *modality.ChatChunk, canonicalModel string, fallbackModel string) {
-	if chunk.Object == "" {
-		chunk.Object = "chat.completion.chunk"
-	}
-	if chunk.Created == 0 {
-		chunk.Created = time.Now().Unix()
-	}
-	if chunk.Model == "" || !strings.Contains(chunk.Model, "/") {
-		chunk.Model = FirstNonEmpty(canonicalModel, fallbackModel)
-	}
+func negative(usage modality.Usage) bool {
+	return min(usage.PromptTokens, usage.CompletionTokens, usage.TotalTokens, usage.CachedInputTokens,
+		usage.CacheWrite5mTokens, usage.CacheWrite1hTokens, usage.ReasoningTokens) < 0
 }
 
-// ProviderModelName is re-exported from provider/core (single source) for the
-// providers that build on this compat base.
-func ProviderModelName(requestModel string, fallbackModel string) string {
-	return core.ProviderModelName(requestModel, fallbackModel)
+// completeUsage adds the reasoning tokens to the completion where a provider
+// counts them only in the total, as xAI does. They are billed as output.
+func completeUsage(usage modality.Usage) modality.Usage {
+	if usage.ReasoningTokens > 0 && usage.TotalTokens == usage.PromptTokens+usage.CompletionTokens+usage.ReasoningTokens {
+		usage.CompletionTokens += usage.ReasoningTokens
+	}
+	return usage
 }
 
-// FirstNonEmpty is re-exported from provider/core.
-func FirstNonEmpty(values ...string) string {
-	return core.FirstNonEmpty(values...)
+func invalidResponse(providerName, problem string) error {
+	return apierror.InvalidResponse(providerName + " " + problem)
+}
+
+// plainText is the visible text of a message. Mistral's reasoning models send a
+// list of parts instead of a string, in which only the text parts are output.
+type plainText string
+
+func (t *plainText) UnmarshalJSON(data []byte) error {
+	var text string
+	if json.Unmarshal(data, &text) == nil {
+		*t = plainText(text)
+		return nil
+	}
+	var parts []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(data, &parts); err != nil {
+		return err
+	}
+	for _, part := range parts {
+		if part.Type == "text" {
+			text += part.Text
+		}
+	}
+	*t = plainText(text)
+	return nil
 }

@@ -1,37 +1,40 @@
 # Governance
 
-Polaris uses a lightweight, maintainer-led governance model.
+The maintainers lead Polaris, with as few rules as possible.
 
 ## Roles
 
-- **Maintainers** — review and merge changes, cut releases, and set technical
-  direction. Listed in `.github/CODEOWNERS`.
-- **Contributors** — anyone who opens an issue or a pull request.
+| Role | Who | What they do |
+| --- | --- | --- |
+| Maintainers | the people in `.github/CODEOWNERS` | review and merge changes, publish releases, set the technical direction |
+| Contributors | everyone who opens an issue or a pull request | report, propose, and improve |
 
-## Decision making
+## Decisions
 
-- Routine changes are approved by at least one maintainer review.
-- Architecturally significant changes (new modality interfaces, cross-cutting
-  middleware, new provider integration patterns, the wire contract) require
-  maintainer consensus and an ADR under `docs/adr/`.
-- The public `/v1` HTTP API is **wire-compatible**; changes that would alter it
-  require an explicit deprecation path and a version bump.
+| A change | Needs |
+| --- | --- |
+| of the ordinary kind | the review of at least one maintainer |
+| of the architecture: a new kind of operation, middleware for everything, a new way to connect providers, the format of the API | the consensus of the maintainers, and a [decision record](./docs/adr/README.md) |
+| that breaks something | a way to migrate, and the version number that semantic versioning demands before 1.0 |
 
-## Contribution flow
+The contracts for HTTP, events, and configuration decide how Polaris behaves in public, and
+accepted decision records decide how it is built. Plans and notes do not override them.
+[Contributing](./docs/CONTRIBUTING.md#what-belongs-into-one-change) lists what has to change
+together.
 
-1. Open an issue to discuss non-trivial changes first.
-2. Submit a pull request against the default branch. One provider per PR; any
-   endpoint change updates `docs/API_REFERENCE.md` in the same PR.
-3. CI must be green (build, `-race` tests, lint, layering, contract/golden,
-   config, govulncheck).
-4. A maintainer reviews and merges.
+## The way of a change
+
+1. Discuss it in an issue first, unless it is trivial.
+2. Open a pull request against `main`, with one provider at most.
+3. All workflows have to pass. They run the targets of the Makefile that
+   [Contributing](./docs/CONTRIBUTING.md#commands) describes.
+4. A maintainer reviews and merges it.
 
 ## Releases
 
-Releases follow semantic versioning and are cut from tags by the automated
-release pipeline (`.github/workflows/release.yml`). See `docs/RELEASE_RUNBOOK.md`.
+Releases follow semantic versioning. A maintainer signs a tag, and a public workflow does the
+rest, as the [release runbook](./docs/RELEASE_RUNBOOK.md) describes.
 
-## Changing this document
+## Changes to this document
 
-Amendments to governance are themselves pull requests requiring maintainer
-consensus.
+They are pull requests, too, and need the consensus of the maintainers.

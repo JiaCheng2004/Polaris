@@ -2,82 +2,78 @@ package drain
 
 import (
 	"context"
-	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
-func TestRegistryDrainInvokesClosers(t *testing.T) {
-	r := NewRegistry()
-	var closed atomic.Int32
-	_ = r.Register(func(context.Context) { closed.Add(1) })
-	if r.Count() != 1 {
-		t.Fatalf("Count = %d, want 1", r.Count())
-	}
-	r.Drain(context.Background())
-	if closed.Load() != 1 {
-		t.Fatalf("closer invoked %d times, want 1", closed.Load())
-	}
-	if !r.Draining() {
-		t.Fatal("registry not marked draining after Drain")
-	}
+func TestDrainWaitsUntilEverySessionHasLeft(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		registry := NewRegistry()
+		for n := range 100 {
+			stop, leave := registry.Join()
+			go func() {
+				<-stop
+				time.Sleep(time.Duration(n) * time.Millisecond) // the session settles
+				leave()
+				leave()
+			}()
+		}
+		synctest.Wait()
+		if registry.Draining() || registry.Sessions() != 100 {
+			t.Fatalf("draining = %v with %d sessions", registry.Draining(), registry.Sessions())
+		}
+		start := time.Now()
+		registry.Drain(t.Context())
+		if took := time.Since(start); took != 99*time.Millisecond || registry.Sessions() != 0 {
+			t.Errorf("Drain() returned after %v with %d sessions left", took, registry.Sessions())
+		}
+		if !registry.Draining() {
+			t.Error("Draining() = false after Drain()")
+		}
+
+		stop, leave := registry.Join()
+		select {
+		case <-stop:
+		default:
+			t.Error("a session that joins too late is not told to end")
+		}
+		go func() {
+			time.Sleep(time.Second)
+			leave()
+		}()
+		start = time.Now()
+		if registry.Drain(t.Context()); time.Since(start) != time.Second {
+			t.Errorf("the second Drain() returned after %v", time.Since(start))
+		}
+	})
 }
 
-func TestRegistryDeregister(t *testing.T) {
-	r := NewRegistry()
-	var closed atomic.Int32
-	dereg := r.Register(func(context.Context) { closed.Add(1) })
-	dereg()
-	if r.Count() != 0 {
-		t.Fatalf("Count after deregister = %d, want 0", r.Count())
-	}
-	r.Drain(context.Background())
-	if closed.Load() != 0 {
-		t.Fatal("deregistered closer was invoked")
-	}
+func TestDrainGivesUpWithItsContext(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		registry := NewRegistry()
+		registry.Join()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		start := time.Now()
+		if registry.Drain(ctx); time.Since(start) != time.Second {
+			t.Errorf("Drain() returned after %v", time.Since(start))
+		}
+	})
 }
 
-func TestRegistryRegisterDuringDraining(t *testing.T) {
-	r := NewRegistry()
-	r.SetDraining()
-	done := make(chan struct{})
-	_ = r.Register(func(context.Context) { close(done) })
+func TestSetDrainingLeavesSessionsAlone(t *testing.T) {
+	registry := NewRegistry()
+	stop, leave := registry.Join()
+	registry.SetDraining()
 	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("closer registered during draining was not invoked")
+	case <-stop:
+		t.Error("the session was told to end")
+	default:
 	}
-}
-
-func TestRegistrySetDraining(t *testing.T) {
-	r := NewRegistry()
-	if r.Draining() {
-		t.Fatal("new registry should not be draining")
+	leave()
+	if !registry.Draining() || registry.Sessions() != 0 {
+		t.Errorf("draining = %v with %d sessions", registry.Draining(), registry.Sessions())
 	}
-	r.SetDraining()
-	if !r.Draining() {
-		t.Fatal("SetDraining did not flip the flag")
-	}
-}
-
-func TestRegistryDrainBoundedByContext(t *testing.T) {
-	r := NewRegistry()
-	// A closer that blocks until its context is cancelled.
-	_ = r.Register(func(ctx context.Context) { <-ctx.Done() })
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer cancel()
-	start := time.Now()
-	r.Drain(ctx)
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
-		t.Fatalf("Drain took %v, should honor the 50ms ctx", elapsed)
-	}
-}
-
-func TestRegistryNilCloser(t *testing.T) {
-	r := NewRegistry()
-	dereg := r.Register(nil)
-	dereg() // must not panic
-	if r.Count() != 0 {
-		t.Fatalf("nil closer registered: Count = %d", r.Count())
-	}
+	registry.Drain(t.Context())
 }

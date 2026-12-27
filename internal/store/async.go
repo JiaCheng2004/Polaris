@@ -2,107 +2,194 @@ package store
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync"
 	"sync/atomic"
 	"time"
 )
 
-// UsageDropSink counts dropped usage/audit rows so that drops are observable
-// (never silent). The gateway metrics.Recorder satisfies it; this keeps the
-// store below the gateway layer.
+// ErrRowRejected marks a batch that the database refused because of the values
+// in it. Writing the same rows again cannot succeed.
+var ErrRowRejected = errors.New("telemetry row rejected")
+
+const (
+	maxTelemetryBatch    = 100
+	telemetryWriteLimit  = 10 * time.Second
+	telemetryCloseLimit  = 15 * time.Second
+	telemetryAttempts    = 3
+	telemetryRetryPause  = 50 * time.Millisecond
+	defaultLogBuffer     = 1000
+	defaultFlushInterval = 5 * time.Second
+)
+
+// UsageDropSink counts the rows that could not be stored.
 type UsageDropSink interface {
 	IncUsageDropped(kind, reason string)
 }
 
-const (
-	loggerFlushTimeout     = 10 * time.Second
-	loggerMaxFlushAttempts = 3
-	loggerBackoffBase      = 50 * time.Millisecond
-)
-
-type AsyncRequestLogger struct {
-	store         Store
-	logger        *slog.Logger
-	metrics       atomic.Pointer[UsageDropSink]
-	entries       chan RequestLog
-	flushInterval time.Duration
-	batchSize     int
-	stop          chan struct{}
-	done          chan struct{}
-	drainCtx      context.Context
-	once          sync.Once
+// RequestLogBatchWriter stores request logs. Rows whose ID is already stored are
+// skipped, so a batch can be written again after an unknown commit result.
+type RequestLogBatchWriter interface {
+	LogRequestBatch(context.Context, []RequestLog) error
 }
 
-func NewAsyncRequestLogger(store Store, logger *slog.Logger, cfg LoggerConfig) *AsyncRequestLogger {
+// AuditEventBatchWriter stores audit events with the guarantees of
+// RequestLogBatchWriter.
+type AuditEventBatchWriter interface {
+	LogAuditEventBatch(context.Context, []AuditEvent) error
+}
+
+type telemetryRow interface {
+	requestID() string
+}
+
+// AsyncLogger writes telemetry rows in batches from its own goroutine, so a slow
+// database does not slow down requests. Rows that cannot be stored are logged
+// and counted. The methods accept a nil logger.
+type AsyncLogger[T telemetryRow] struct {
+	kind      string
+	prepare   func(*T)
+	write     func(context.Context, []T) error
+	logger    *slog.Logger
+	metrics   atomic.Pointer[UsageDropSink]
+	entries   chan T
+	interval  time.Duration
+	batchSize int
+	stop      chan struct{}
+	done      chan struct{}
+
+	// All writes end when Close gives up.
+	writes context.Context
+	giveUp context.CancelFunc
+
+	mu     sync.RWMutex
+	closed bool
+}
+
+type (
+	// AsyncRequestLogger stores usage rows.
+	AsyncRequestLogger = AsyncLogger[RequestLog]
+	// AsyncAuditLogger stores audit events.
+	AsyncAuditLogger = AsyncLogger[AuditEvent]
+)
+
+// NewAsyncRequestLogger starts a logger that runs until Close.
+func NewAsyncRequestLogger(store RequestLogBatchWriter, logger *slog.Logger, cfg LoggerConfig) *AsyncRequestLogger {
+	return newAsyncLogger("request", PrepareRequestLog, store.LogRequestBatch, logger, cfg)
+}
+
+// NewAsyncAuditLogger starts a logger that runs until Close. It returns nil
+// without a store.
+func NewAsyncAuditLogger(store AuditEventBatchWriter, logger *slog.Logger, cfg LoggerConfig) *AsyncAuditLogger {
+	if store == nil {
+		return nil
+	}
+	return newAsyncLogger("audit", PrepareAuditEvent, store.LogAuditEventBatch, logger, cfg)
+}
+
+func newAsyncLogger[T telemetryRow](kind string, prepare func(*T), write func(context.Context, []T) error, logger *slog.Logger, cfg LoggerConfig) *AsyncLogger[T] {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	bufferSize := cfg.BufferSize
-	if bufferSize <= 0 {
-		bufferSize = 1000
+	if cfg.BufferSize <= 0 {
+		cfg.BufferSize = defaultLogBuffer
 	}
-	flushInterval := cfg.FlushInterval
-	if flushInterval <= 0 {
-		flushInterval = 5 * time.Second
+	if cfg.FlushInterval <= 0 {
+		cfg.FlushInterval = defaultFlushInterval
 	}
-	batchSize := bufferSize
-	if batchSize > 100 {
-		batchSize = 100
+	writes, giveUp := context.WithCancel(context.Background())
+	l := &AsyncLogger[T]{
+		kind:      kind,
+		prepare:   prepare,
+		write:     write,
+		logger:    logger,
+		entries:   make(chan T, cfg.BufferSize),
+		interval:  cfg.FlushInterval,
+		batchSize: min(cfg.BufferSize, maxTelemetryBatch),
+		stop:      make(chan struct{}),
+		done:      make(chan struct{}),
+		writes:    writes,
+		giveUp:    giveUp,
 	}
-
-	l := &AsyncRequestLogger{
-		store:         store,
-		logger:        logger,
-		entries:       make(chan RequestLog, bufferSize),
-		flushInterval: flushInterval,
-		batchSize:     batchSize,
-		stop:          make(chan struct{}),
-		done:          make(chan struct{}),
-	}
-	go l.run()
+	go func() {
+		defer giveUp()
+		l.run()
+	}()
 	return l
 }
 
-// SetMetrics attaches a sink for dropped-row accounting. Safe to call after
-// construction (atomic); wired once from main.go's shared recorder.
-func (l *AsyncRequestLogger) SetMetrics(sink UsageDropSink) {
-	l.metrics.Store(&sink)
-}
-
-func (l *AsyncRequestLogger) recordDropped(reason string, n int) {
-	p := l.metrics.Load()
-	if p == nil {
-		return
-	}
-	sink := *p
-	if sink == nil {
-		return
-	}
-	for i := 0; i < n; i++ {
-		sink.IncUsageDropped("request", reason)
+// SetMetrics attaches the counter for dropped rows.
+func (l *AsyncLogger[T]) SetMetrics(sink UsageDropSink) {
+	if l != nil && sink != nil {
+		l.metrics.Store(&sink)
 	}
 }
 
-func (l *AsyncRequestLogger) Log(entry RequestLog) bool {
-	select {
-	case l.entries <- entry:
-		return true
-	default:
-		l.logger.Warn("usage log dropped because buffer is full", "request_id", entry.RequestID, "model", entry.Model)
-		l.recordDropped("buffer_full", 1)
+// Log queues the row and reports whether it was accepted. It never blocks.
+func (l *AsyncLogger[T]) Log(entry T) bool {
+	if l == nil {
 		return false
 	}
+	l.prepare(&entry)
+	refusal := l.enqueue(entry)
+	if refusal == "" {
+		return true
+	}
+	if refusal == "buffer_full" {
+		l.logger.Warn("telemetry row dropped because the buffer is full", "kind", l.kind, "request_id", entry.requestID())
+	}
+	l.countDropped(refusal, 1)
+	return false
 }
 
-func (l *AsyncRequestLogger) Close(ctx context.Context) error {
-	l.once.Do(func() {
-		// drainCtx is read by run() only after it observes stop closed; the
-		// channel close provides the happens-before, so no lock is needed.
-		l.drainCtx = ctx
-		close(l.stop)
-	})
+// Keep is Log for a row that must not get lost: if the queue does not accept it, the
+// request waits until it is stored, even if its caller has gone.
+func (l *AsyncLogger[T]) Keep(ctx context.Context, entry T) {
+	if l == nil {
+		return
+	}
+	l.prepare(&entry)
+	if l.enqueue(entry) == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), telemetryWriteLimit)
+	defer cancel()
+	if err := l.write(ctx, []T{entry}); err != nil {
+		l.logger.ErrorContext(ctx, "telemetry row dropped", "kind", l.kind, "request_id", entry.requestID(), "error", err)
+		l.countDropped("write_failed", 1)
+	}
+}
 
+// enqueue returns why the queue does not accept the row, or nothing if it does.
+func (l *AsyncLogger[T]) enqueue(entry T) (refusal string) {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	if l.closed {
+		return "closed"
+	}
+	select {
+	case l.entries <- entry:
+		return ""
+	default:
+		return "buffer_full"
+	}
+}
+
+// Close stops accepting rows and writes the queued ones. It gives up when ctx
+// ends or the database does not answer in time.
+func (l *AsyncLogger[T]) Close(ctx context.Context) error {
+	if l == nil {
+		return nil
+	}
+	l.mu.Lock()
+	if !l.closed {
+		l.closed = true
+		close(l.stop)
+		context.AfterFunc(ctx, l.giveUp)
+		time.AfterFunc(telemetryCloseLimit, l.giveUp)
+	}
+	l.mu.Unlock()
 	select {
 	case <-l.done:
 		return nil
@@ -111,90 +198,87 @@ func (l *AsyncRequestLogger) Close(ctx context.Context) error {
 	}
 }
 
-func (l *AsyncRequestLogger) run() {
+func (l *AsyncLogger[T]) run() {
 	defer close(l.done)
-
-	ticker := time.NewTicker(l.flushInterval)
+	ticker := time.NewTicker(l.interval)
 	defer ticker.Stop()
-
-	var batch []RequestLog
-
-	flush := func(ctx context.Context) {
-		if len(batch) == 0 {
-			return
-		}
-		if err := l.flush(ctx, batch); err != nil {
-			l.logger.Error("dropping usage log batch after retries", "error", err, "batch_size", len(batch))
-			l.recordDropped("write_failed", len(batch))
-		}
-		batch = batch[:0]
-	}
-
+	batch := make([]T, 0, l.batchSize)
 	for {
 		select {
 		case entry := <-l.entries:
-			batch = append(batch, entry)
-			if len(batch) >= l.batchSize {
-				flush(context.Background())
+			if batch = append(batch, entry); len(batch) < l.batchSize {
+				continue
 			}
 		case <-ticker.C:
-			flush(context.Background())
 		case <-l.stop:
-			drainCtx := l.drainCtx
-			if drainCtx == nil {
-				drainCtx = context.Background()
+			l.drain(batch)
+			return
+		}
+		l.store(batch)
+		batch = batch[:0]
+	}
+}
+
+// drain writes the rows that Log accepted before Close.
+func (l *AsyncLogger[T]) drain(batch []T) {
+	for {
+		select {
+		case entry := <-l.entries:
+			if batch = append(batch, entry); len(batch) < l.batchSize {
+				continue
 			}
-			for {
-				select {
-				case entry := <-l.entries:
-					batch = append(batch, entry)
-				default:
-					flush(drainCtx)
-					return
-				}
-			}
+			l.store(batch)
+			batch = batch[:0]
+		default:
+			l.store(batch)
+			return
 		}
 	}
 }
 
-// flush writes a batch with bounded retry-with-backoff. Each attempt is bounded
-// by loggerFlushTimeout (and by ctx), so a hung store cannot stall shutdown.
-func (l *AsyncRequestLogger) flush(ctx context.Context, batch []RequestLog) error {
-	var err error
-	for attempt := 1; attempt <= loggerMaxFlushAttempts; attempt++ {
-		writeCtx, cancel := context.WithTimeout(ctx, loggerFlushTimeout)
-		err = l.store.LogRequestBatch(writeCtx, batch)
+// store writes the rows. When the database refuses a batch because of its
+// content, the batch is halved until only the refused rows are lost.
+func (l *AsyncLogger[T]) store(rows []T) {
+	if len(rows) == 0 {
+		return
+	}
+	err := l.writeWithRetry(rows)
+	if err == nil {
+		return
+	}
+	if errors.Is(err, ErrRowRejected) && len(rows) > 1 {
+		half := len(rows) / 2
+		l.store(rows[:half])
+		l.store(rows[half:])
+		return
+	}
+	l.logger.Error("telemetry rows dropped", "kind", l.kind, "rows", len(rows), "first_request_id", rows[0].requestID(), "error", err)
+	l.countDropped("write_failed", len(rows))
+}
+
+func (l *AsyncLogger[T]) writeWithRetry(rows []T) error {
+	for attempt := 1; ; attempt++ {
+		ctx, cancel := context.WithTimeout(l.writes, telemetryWriteLimit)
+		err := l.write(ctx, rows)
 		cancel()
-		if err == nil {
-			return nil
+		if err == nil || errors.Is(err, ErrRowRejected) || attempt == telemetryAttempts {
+			return err
 		}
-		if attempt < loggerMaxFlushAttempts {
-			l.logger.Warn("usage log batch write failed, retrying", "attempt", attempt, "batch_size", len(batch), "error", err)
-			if !sleepCtx(ctx, loggerBackoff(attempt)) {
-				break
-			}
+		l.logger.Warn("telemetry write failed, retrying", "kind", l.kind, "rows", len(rows), "attempt", attempt, "error", err)
+		select {
+		case <-time.After(telemetryRetryPause << (attempt - 1)):
+		case <-l.writes.Done():
+			return err
 		}
 	}
-	return err
 }
 
-func loggerBackoff(attempt int) time.Duration {
-	d := loggerBackoffBase << (attempt - 1)
-	if d > 2*time.Second {
-		d = 2 * time.Second
+func (l *AsyncLogger[T]) countDropped(reason string, rows int) {
+	sink := l.metrics.Load()
+	if sink == nil {
+		return
 	}
-	return d
-}
-
-// sleepCtx sleeps for d unless ctx is cancelled first; it returns false if ctx
-// was cancelled (so callers stop retrying).
-func sleepCtx(ctx context.Context, d time.Duration) bool {
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-t.C:
-		return true
-	case <-ctx.Done():
-		return false
+	for range rows {
+		(*sink).IncUsageDropped(l.kind, reason)
 	}
 }

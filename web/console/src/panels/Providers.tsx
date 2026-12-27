@@ -1,81 +1,74 @@
-import { useQuery } from "@tanstack/react-query";
-import { getReady } from "../api/resources";
-import { useConn } from "../state/connection";
-import { EmptyState, ErrorNote, PageHeader, Panel, Spinner, StatusChip } from "../components/ui";
-import { Meter, fmtInt, fmtMs, fmtPct } from "../viz/charts";
-import type { HealthView } from "../api/types";
-import { useRef } from "react";
-import { useReveal } from "../motion/hooks";
+import type { Model } from "@jiacheng2004/polaris";
+import { useModels } from "../api/queries";
+import { EmptyState, ErrorNote, PageHeader, Spinner, Tag } from "../components/ui";
 
-function ProviderCard({ h }: { h: HealthView }) {
-  const errTone = h.error_rate >= 0.5 ? "var(--status-critical)" : h.error_rate >= 0.2 ? "var(--status-warning)" : "var(--text-1)";
-  return (
-    <div className="col-4" data-reveal="">
-      <div className="panel" style={{ padding: "16px" }}>
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12 }}>
-          <span style={{ fontWeight: 600, fontSize: 14 }}>{h.provider}</span>
-          <StatusChip state={h.breaker} />
-        </div>
-        <Meter value={h.health_score} max={1} label="Health" valueText={fmtPct(h.health_score)} tone={h.health_score >= 0.8 ? "var(--status-good)" : h.health_score >= 0.5 ? "var(--status-warning)" : "var(--status-critical)"} />
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px 16px", marginTop: 14 }}>
-          <Metric label="Error rate" value={fmtPct(h.error_rate)} tone={errTone} />
-          <Metric label="EWMA latency" value={fmtMs(h.ewma_latency_ms)} />
-          <Metric label="In-flight" value={fmtInt(h.inflight)} />
-          <Metric label="Samples" value={fmtInt(h.samples)} />
-        </div>
-      </div>
-    </div>
-  );
+export interface ProviderSummary {
+  name: string;
+  modelCount: number;
+  statuses: string[];
+  modalities: string[];
 }
 
-function Metric({ label, value, tone }: { label: string; value: string; tone?: string }) {
-  return (
-    <div>
-      <div className="meta">{label}</div>
-      <div className="num" style={{ fontSize: 15, color: tone ?? "var(--text-1)" }}>
-        {value}
-      </div>
-    </div>
-  );
+/** Groups the configured models by provider. Aliases are other names of these models. */
+export function summarizeProviders(models: Model[]): ProviderSummary[] {
+  const groups = new Map<string, Model[]>();
+  for (const model of models) {
+    if (model.resolves_to) continue;
+    const provider = model.provider || model.id.split("/", 1)[0] || "unknown";
+    groups.set(provider, [...(groups.get(provider) ?? []), model]);
+  }
+  return [...groups]
+    .map(([name, group]) => ({
+      name,
+      modelCount: group.length,
+      statuses: distinct(group.map((model) => model.status)),
+      modalities: distinct(group.map((model) => model.modality)),
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+function distinct(values: Array<string | undefined>): string[] {
+  return [...new Set(values.filter((value) => value !== undefined && value !== ""))].sort() as string[];
 }
 
 export function Providers() {
-  const conn = useConn();
-  const scope = useRef<HTMLDivElement>(null);
-  const q = useQuery({
-    queryKey: ["ready", conn.baseURL],
-    queryFn: () => getReady(conn),
-    refetchInterval: 5000,
-  });
-  const providers = q.data?.reliability ?? [];
-  useReveal(scope, [providers.length]);
+  const models = useModels();
+  const providers = summarizeProviders(models.data ?? []);
 
   return (
-    <div ref={scope}>
-      <PageHeader title="Providers & Health" />
-
-      {q.isLoading && <Spinner />}
-      {q.isError && <ErrorNote message={(q.error as Error).message} />}
-
-      {q.data && (
+    <div>
+      <PageHeader title="Providers" />
+      {models.isPending && <Spinner />}
+      {models.isError && <ErrorNote title="Provider catalog unavailable" message={models.error.message} />}
+      {models.data && providers.length === 0 && (
+        <EmptyState title="No providers configured" hint="Add a provider and its models to the gateway configuration." />
+      )}
+      {providers.length > 0 && (
         <div className="grid">
-          {providers.length === 0 ? (
-            <div className="col-12">
-              <Panel>
-                <EmptyState
-                  title="No provider health yet"
-                  hint="Health is accumulated from real requests. Send traffic (try the Playground) and this fills in. Store/cache reachable; providers configured: {count}."
-                />
-                <div className="meta" style={{ textAlign: "center" }}>
-                  store {q.data.store ?? "?"} · cache {q.data.cache ?? "?"} · providers {q.data.providers ?? 0}
-                </div>
-              </Panel>
-            </div>
-          ) : (
-            providers.map((h) => <ProviderCard key={h.provider} h={h} />)
-          )}
+          {providers.map((provider) => (
+            <ProviderCard key={provider.name} provider={provider} />
+          ))}
         </div>
       )}
+    </div>
+  );
+}
+
+function ProviderCard({ provider }: { provider: ProviderSummary }) {
+  const { name, modelCount, statuses, modalities } = provider;
+  return (
+    <div className="col-4">
+      <div className="panel" style={{ padding: "16px" }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12 }}>
+          <span style={{ fontWeight: 600, fontSize: 14 }}>{name}</span>
+          {statuses.length > 0 && <Tag>{statuses.length === 1 ? statuses[0] : "mixed"}</Tag>}
+        </div>
+        <div className="num" style={{ fontSize: 24 }}>{modelCount}</div>
+        <div className="meta">configured models</div>
+        <div className="meta" style={{ marginTop: 12, textTransform: "none" }}>
+          {modalities.join(" · ")}
+        </div>
+      </div>
     </div>
   );
 }

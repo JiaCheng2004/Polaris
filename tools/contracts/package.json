@@ -1,0 +1,10 @@
+{
+  "name": "@polaris/contracts-toolchain",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The validator for the AsyncAPI document.",
+  "license": "Apache-2.0",
+  "devDependencies": {
+    "@asyncapi/parser": "3.6.6"
+  }
+}

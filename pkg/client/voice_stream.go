@@ -4,13 +4,64 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"net/url"
-	"strings"
 
 	"github.com/gorilla/websocket"
 )
 
-// StreamingTranscriptionConn is a realtime WebSocket connection for streaming transcription.
+// StreamingTranscriptionSessionRequest says what a model should tell about live
+// speech. Audio is 16-bit PCM with 16,000 samples per second and one channel.
+type StreamingTranscriptionSessionRequest struct {
+	Model            string          `json:"model"`
+	Routing          *RoutingOptions `json:"routing,omitempty"`
+	InputAudioFormat string          `json:"input_audio_format,omitempty"`
+	SampleRateHz     int             `json:"sample_rate_hz,omitempty"`
+	Language         string          `json:"language,omitempty"`
+	InterimResults   *bool           `json:"interim_results,omitempty"`
+	ReturnUtterances *bool           `json:"return_utterances,omitempty"`
+}
+
+// StreamingTranscriptionSession can be opened until it expires. Whoever has the
+// ClientSecret can use it.
+type StreamingTranscriptionSession struct {
+	ID           string `json:"id"`
+	Object       string `json:"object"`
+	Model        string `json:"model"`
+	ExpiresAt    int64  `json:"expires_at"`
+	WebSocketURL string `json:"websocket_url"`
+	ClientSecret string `json:"client_secret"`
+}
+
+// StreamingTranscriptionClientEvent is an event for the gateway. Type says
+// which members it has.
+type StreamingTranscriptionClientEvent struct {
+	Type    string                                `json:"type"`
+	EventID string                                `json:"event_id,omitempty"` // see AudioClientEvent
+	Session *StreamingTranscriptionSessionChanges `json:"session,omitempty"`
+	Audio   string                                `json:"audio,omitempty"` // base64
+}
+
+// StreamingTranscriptionSessionChanges are new settings for the rest of a session.
+// What is empty stays as it is. The language cannot change once audio was sent.
+type StreamingTranscriptionSessionChanges struct {
+	Language         string `json:"language,omitempty"`
+	InterimResults   *bool  `json:"interim_results,omitempty"`
+	ReturnUtterances *bool  `json:"return_utterances,omitempty"`
+}
+
+// StreamingTranscriptionEvent is an event of the gateway. Type says which
+// members it has.
+type StreamingTranscriptionEvent struct {
+	Type       string                         `json:"type"`
+	EventID    string                         `json:"event_id,omitempty"`
+	Session    *StreamingTranscriptionSession `json:"session,omitempty"`
+	Text       string                         `json:"text,omitempty"`
+	Segment    *TranscriptSegment             `json:"segment,omitempty"`
+	Transcript *TranscriptionResponse         `json:"transcript,omitempty"`
+	Error      *AudioError                    `json:"error,omitempty"`
+}
+
+// StreamingTranscriptionConn is the WebSocket connection of a streaming
+// transcription session. One goroutine may send while another one receives.
 type StreamingTranscriptionConn struct {
 	conn *websocket.Conn
 }
@@ -28,26 +79,13 @@ func (c *Client) CreateStreamingTranscriptionSession(ctx context.Context, req *S
 	return &response, nil
 }
 
-// DialStreamingTranscriptionSession dials a streaming transcription session.
+// DialStreamingTranscriptionSession opens the WebSocket of a streaming
+// transcription session.
 func (c *Client) DialStreamingTranscriptionSession(ctx context.Context, session *StreamingTranscriptionSession) (*StreamingTranscriptionConn, error) {
 	if session == nil {
 		return nil, fmt.Errorf("session is required")
 	}
-	if strings.TrimSpace(session.ClientSecret) == "" {
-		return nil, fmt.Errorf("session client secret is required")
-	}
-
-	target := strings.TrimSpace(session.WebSocketURL)
-	if target == "" {
-		if strings.TrimSpace(session.ID) == "" {
-			return nil, fmt.Errorf("session id is required when websocket_url is absent")
-		}
-		target = c.defaultStreamingTranscriptionWebSocketURL(session.ID)
-	}
-
-	headers := http.Header{}
-	headers.Set("Authorization", "Bearer "+session.ClientSecret)
-	conn, _, err := websocket.DefaultDialer.DialContext(ctx, target, headers)
+	conn, err := c.dialSession(ctx, session.WebSocketURL, "/v1/audio/transcriptions/stream", session.ID, session.ClientSecret)
 	if err != nil {
 		return nil, fmt.Errorf("dial streaming transcription session: %w", err)
 	}
@@ -83,20 +121,4 @@ func (s *StreamingTranscriptionConn) Close() error {
 		return nil
 	}
 	return s.conn.Close()
-}
-
-func (c *Client) defaultStreamingTranscriptionWebSocketURL(sessionID string) string {
-	parsed, err := url.Parse(c.baseURL)
-	if err != nil {
-		return ""
-	}
-	switch parsed.Scheme {
-	case "https":
-		parsed.Scheme = "wss"
-	default:
-		parsed.Scheme = "ws"
-	}
-	parsed.Path = "/v1/audio/transcriptions/stream/" + sessionID + "/ws"
-	parsed.RawQuery = ""
-	return parsed.String()
 }

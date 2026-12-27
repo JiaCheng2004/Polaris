@@ -1,0 +1,22 @@
+version: 1
+models:
+  fireworks/accounts/fireworks/models/kimi-k3p1-pro:
+    source: https://docs.fireworks.ai/serverless/pricing
+    effective_from: 2026-12-23
+    pricing: { input_per_mtok: 2.00, output_per_mtok: 10.00, output_reasoning_per_mtok: 10.00, cache_read_per_mtok: 0.20 }
+    tiers:
+      priority: { multiplier: 1.5 }
+
+  fireworks/accounts/fireworks/models/glm-5p3:
+    source: https://docs.fireworks.ai/serverless/pricing
+    effective_from: 2026-12-23
+    pricing: { input_per_mtok: 1.40, output_per_mtok: 4.40, output_reasoning_per_mtok: 4.40, cache_read_per_mtok: 0.26 }
+    tiers:
+      priority: { multiplier: 1.25 }
+
+  fireworks/accounts/fireworks/models/glm-5p3-flash:
+    source: https://docs.fireworks.ai/serverless/pricing
+    effective_from: 2026-12-23
+    pricing: { input_per_mtok: 0.15, output_per_mtok: 0.50, output_reasoning_per_mtok: 0.50, cache_read_per_mtok: 0.03 }
+    tiers:
+      priority: { multiplier: 1.25 }

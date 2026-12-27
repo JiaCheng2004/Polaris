@@ -2,17 +2,13 @@
 # Copy this file and tailor it for a real deployment. Secrets must stay in the
 # environment and should never be committed here as literals.
 
-version: 2
+version: 3
 
 imports:
   - ./providers/openai.yaml
   - ./providers/anthropic.yaml
   - ./providers/google.yaml
   - ./providers/google-vertex.yaml
-  - ./providers/deepseek.yaml
-  - ./providers/bytedance.yaml
-  - ./providers/minimax.yaml
-  - ./providers/elevenlabs.yaml
   - ./providers/xai.yaml
   - ./providers/openrouter.yaml
   - ./providers/together.yaml
@@ -22,64 +18,98 @@ imports:
   - ./providers/bedrock.yaml
   - ./providers/nvidia.yaml
   - ./providers/replicate.yaml
-  - ./providers/qwen.yaml
-  - ./providers/ollama.yaml
   - ./routing/example.yaml
 
 runtime:
+  deployment:
+    profile: production
+    environment: prod
+
   server:
     host: 0.0.0.0
     port: 8080
     read_timeout: 30s
+    read_header_timeout: 10s
     write_timeout: 120s
-    shutdown_timeout: 15s
+    # Load balancers get 5 of the 30 seconds to notice that this gateway stops. Give the
+    # process at least 15 seconds more before it is killed.
+    drain_delay: 5s
+    shutdown_timeout: 30s
     max_body_bytes: 67108864
+    max_header_bytes: 1048576
     cors:
       enabled: true
       allowed_origins:
         - https://app.example.com
-      allowed_headers: [Authorization, Content-Type, X-Request-ID, X-Polaris-Admin-Key]
-      allowed_methods: [GET, POST, DELETE, OPTIONS]
-      exposed_headers: [X-Request-ID, X-RateLimit-Remaining, Retry-After, X-Polaris-Fallback, X-Polaris-Resolved-Model, X-Polaris-Resolved-Provider]
+      allowed_headers: [Accept, Authorization, Content-Type, Idempotency-Key, X-Request-ID]
+      allowed_methods: [GET, POST, PATCH, DELETE, OPTIONS]
+      exposed_headers: [Content-Digest, Content-Disposition, ETag, Idempotency-Replayed, X-Request-ID, X-RateLimit-Remaining, Retry-After, X-Trace-ID, X-Polaris-Cache, X-Polaris-Fallback, X-Polaris-Resolved-Model, X-Polaris-Resolved-Provider, X-Polaris-Routing-Mode]
       allow_credentials: false
       max_age: 1h
 
   auth:
-    mode: virtual_keys
-    external:
-      provider: signed_headers
-      shared_secret: ${POLARIS_EXTERNAL_AUTH_SECRET}
-      max_clock_skew: 60s
-      cache_ttl: 60s
-    # sha256: hash of an admin key you choose; log in with the raw key.
-    # Generate: printf '%s' "$KEY" | openssl dgst -sha256 -r  (see docs/AUTHENTICATION.md)
-    bootstrap_admin_key_hash: ${POLARIS_BOOTSTRAP_ADMIN_KEY_HASH}
+    mode: project
+    api_keys:
+      active_pepper_id: primary
+      peppers:
+        primary: ${POLARIS_API_KEY_PEPPER}
+
+  security:
+    dangerously_allow_insecure_dependency_transport: false
+    token_signing:
+      active_key_id: primary
+      keys:
+        primary: ${POLARIS_TOKEN_SIGNING_KEY}
+
+  provider_manifests:
+    enabled: true
+    directory: ./config/provider-manifests
+    max_evidence_age: 2160h # 90 days
+    # Secure production defaults. The bundled pre-1.0 declarations are
+    # quarantined/preview until reproducible certification evidence is checked
+    # in, so provider calls fail closed unless an operator makes an explicit
+    # deployment-local risk override.
+    allow_quarantined: false
+    allow_preview: false
+    allow_experimental: false
+    allow_deprecated: false
+    allow_faithful_emulation: false
+    contexts: {}
+    model_digests: {}
 
   store:
     driver: postgres
     dsn: ${DATABASE_URL}
     max_connections: 20
     log_retention_days: 90
+    audit_retention_days: 365
     log_buffer_size: 1000
     log_flush_interval: 5s
 
   cache:
-    driver: redis
-    url: ${REDIS_URL}
+    driver: valkey
+    url: ${VALKEY_URL}
+    # Optional private-CA or mutual-TLS authority. These files are loaded once
+    # into immutable TLS state when the Valkey client is constructed.
+    tls:
+      ca_file: ""
+      cert_file: ""
+      key_file: ""
+      server_name: ""
     rate_limit:
       enabled: true
       default: 60/min
-      window: sliding
+      fail_mode: closed
     response_cache:
       enabled: false
       ttl: 24h
       max_entries_per_model: 100
       similarity_threshold: 0.95
-      # Embedding (L2) semantic cache. Off by default; when enabled, paraphrased
-      # requests hit the cache. Isolated per model/settings/project/epoch.
+      # Evaluation-only embedding (L2) semantic cache. Production validation
+      # rejects this mode until its auxiliary model call joins durable admission
+      # and usage accounting.
       semantic:
         enabled: false
-        embedder: registry
         embedding_model: openai/text-embedding-3-small
         max_turns: 4
         max_temperature: 0.3
@@ -87,7 +117,8 @@ runtime:
   files:
     enabled: true
     ingestion:
-      max_upload_bytes: 524288000
+      allow_url: false
+      max_upload_bytes: 52428800
       allowed_mime:
         - application/pdf
         - application/json
@@ -101,9 +132,13 @@ runtime:
         - image/*
         - audio/*
     storage:
-      inline_max_bytes: 5242880
-      blob_store: none # none | disk | s3
-      disk_path: ./data/files
+      inline_max_bytes: 0
+      max_project_bytes: 10737418240
+      max_project_files: 10000
+      max_staged_bytes_per_project: 1073741824
+      blob_store: s3
+      deployment_id: primary-files
+      retained_authorities: []
       s3:
         endpoint: ${POLARIS_FILES_S3_ENDPOINT}
         bucket: ${POLARIS_FILES_S3_BUCKET}
@@ -111,6 +146,12 @@ runtime:
         access_key_id: ${POLARIS_FILES_S3_ACCESS_KEY_ID}
         secret_access_key: ${POLARIS_FILES_S3_SECRET_ACCESS_KEY}
         use_ssl: true
+        # Optional private-CA or mutual-TLS authority. These files are loaded
+        # once into immutable TLS state when the S3 client is constructed.
+        ca_file: ""
+        server_name: ""
+        client_cert_file: ""
+        client_key_file: ""
     downloads:
       token_ttl: 10m
     ssrf:
@@ -120,71 +161,68 @@ runtime:
         - metadata.google.internal
     materialization:
       inline_fallback_max: 5242880
-    understanding:
-      enabled: false
-      mode: disabled # disabled | explicit | auto_fallback
-      profile: fast # fast | balanced | quality
-      max_bytes: 5242880
-      max_text_chars: 12000
-      cache_artifacts: true
-      chunking:
-        enabled: false
-        max_chars: 1800
-        overlap_chars: 200
-      processors:
-        # Optional Apache Tika Server for broad document extraction and OCR.
-        - enabled: false
-          name: tika
-          backend: tika
-          endpoint: http://127.0.0.1:9998
-          profiles: [balanced, quality]
-          priority: 300
-          mime_types: ["application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "application/vnd.openxmlformats-officedocument.presentationml.presentation", "image/*"]
-          ocr: true
-        # Optional canonical HTTP wrapper for Textract, Document AI, Azure Document Intelligence, VLM captioning, or embedding services.
-        - enabled: false
-          name: document_ai_layout
-          backend: remote_http
-          endpoint: http://127.0.0.1:9009/v1/process
-          profiles: [quality]
-          priority: 500
-          mime_types: ["application/pdf", "image/*"]
-          artifacts: [ocr_text, layout, table, form]
-          capabilities: [ocr, layout, table_extract, form_extract]
-
+    lifecycle:
+      active_key_id: primary
+      keys:
+        primary: ${POLARIS_FILE_LIFECYCLE_KEY}
+      upload_grace_period: 1h
+      default_ttl: 720h
+      max_ttl: 2160h
   control_plane:
     enabled: true
+    admission:
+      # Conservative per-request hold. Tune overrides to the maximum permitted
+      # provider charge for each operation in your model portfolio.
+      default_reservation_nanos: 1000000000
+      hold_duration: 30m
+      operation_reservations:
+        videos: 5000000000
+        realtime: 2000000000
 
   tools:
-    enabled: true
-    local:
-      echo:
-        implementation: echo
-      time-now:
-        implementation: time.now
-      math-add:
-        implementation: math.add
+    # Evaluation preview until tool state is project-scoped in PostgreSQL.
+    enabled: false
 
   mcp:
-    enabled: true
+    # Evaluation preview until binding state is project-scoped in PostgreSQL.
+    enabled: false
 
   pricing:
     # Optional operator overrides. Bundled defaults are always loaded first.
     file: "" # e.g. ./pricing.yaml
     reload_interval_seconds: 30
-    fail_on_missing: false
+    fail_on_missing: true
+
+  reliability:
+    attempt_budget:
+      max_attempts: 16
+      request_deadline: 15m
+      stream_idle_timeout: 90s
+    retry_budget_ratio: 0.2
+    shed:
+      enabled: true
+      global_max_inflight: 256
+      per_provider_max_inflight: 64
+    breaker_defaults:
+      error_rate: 0.5
+      min_samples: 20
+      open_for: 30s
+      half_open_probes: 3
+    idempotency:
+      enabled: true
+      ttl: 24h
 
   observability:
     metrics:
       enabled: true
       path: /metrics
+      listen_address: 127.0.0.1:9090
     logging:
       level: info
       format: json
-    traces:
+    traces: # POLARIS_OTEL_ENDPOINT sets the address of the collector
       enabled: false
-      endpoint: ${POLARIS_OTEL_ENDPOINT}
-      insecure: true
+      insecure: false
       service_name: polaris
       sample_ratio: 1.0
     audit:

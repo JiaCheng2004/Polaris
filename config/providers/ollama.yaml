@@ -1,12 +1,12 @@
-version: 2
+version: 3
 
 providers:
   ollama:
+    deployment_id: ollama-default
     transport:
       base_url: http://localhost:11434
       timeout: 300s
     models:
-      use: [llama3]
-      overrides:
-        llama3:
-          context_window: 8192
+      # Ollama gives a model far less context than it supports, 4096 tokens on a machine
+      # with less than 24 GiB of VRAM, unless OLLAMA_CONTEXT_LENGTH says otherwise.
+      use: [gemma4, gpt-oss]

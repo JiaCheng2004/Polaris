@@ -3,6 +3,7 @@ package gateway
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -23,11 +24,14 @@ func TestResponsesEndpointUsesOpenAINativeResponses(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 			t.Fatalf("decode upstream payload: %v", err)
 		}
-		if payload["model"] != "gpt-4o" {
-			t.Fatalf("expected provider model gpt-4o, got %#v", payload["model"])
+		if payload["model"] != "gpt-6.2-sol" {
+			t.Fatalf("expected provider model gpt-6.2-sol, got %#v", payload["model"])
 		}
 		if payload["instructions"] != "Be concise." || payload["input"] != "Say hello" {
 			t.Fatalf("unexpected responses payload %#v", payload)
+		}
+		if _, leaked := payload["routing"]; leaked {
+			t.Fatalf("Polaris routing leaked to Responses upstream: %#v", payload)
 		}
 
 		w.Header().Set("Content-Type", "application/json")
@@ -36,17 +40,18 @@ func TestResponsesEndpointUsesOpenAINativeResponses(t *testing.T) {
 			"object":"response",
 			"created_at":1744329600,
 			"status":"completed",
-			"model":"gpt-4o",
-			"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Hello from Polaris"}]}],
+			"model":"gpt-6.2-sol",
+			"output":[{"type":"message","id":"msg_1","status":"completed","role":"assistant","content":[{"type":"output_text","text":"Hello from Polaris","annotations":[]}]}],
 			"usage":{"input_tokens":12,"output_tokens":5,"total_tokens":17}
 		}`))
 	}))
 	defer upstream.Close()
 
-	engine := newTestEngine(t, testConfigWithOpenAIBaseURL(t, upstream.URL))
+	engine := newGateway(t, Dependencies{Config: testConfigWithOpenAIBaseURL(t, upstream.URL)})
 
 	body := strings.NewReader(`{
 		"model":"default-chat",
+		"routing":{"providers":["openai"]},
 		"instructions":"Be concise.",
 		"input":"Say hello",
 		"metadata":{"session":"abc"}
@@ -86,7 +91,7 @@ func TestResponsesEndpointUsesOpenAINativeResponses(t *testing.T) {
 	if len(response.Output) != 1 || response.Output[0].Type != "message" || response.Output[0].Role != "assistant" || response.Output[0].Content[0].Text != "Hello from Polaris" {
 		t.Fatalf("unexpected output items %#v", response.Output)
 	}
-	if bytes.Contains(res.Body.Bytes(), []byte(`"model":"gpt-4o"`)) || !bytes.Contains(res.Body.Bytes(), []byte(`"model":"openai/gpt-4o"`)) {
+	if bytes.Contains(res.Body.Bytes(), []byte(`"model":"gpt-6.2-sol"`)) || !bytes.Contains(res.Body.Bytes(), []byte(`"model":"openai/gpt-6.2-sol"`)) {
 		t.Fatalf("expected canonical model in response, got %s", res.Body.String())
 	}
 }
@@ -128,7 +133,7 @@ func TestResponsesEndpointFallsBackWhenNativePrimaryFails(t *testing.T) {
 			BaseURL: primary.URL,
 			Timeout: time.Second,
 			Models: map[string]config.ModelConfig{
-				"gpt-4o": {
+				"gpt-6.2-sol": {
 					Modality:     modality.ModalityChat,
 					Capabilities: []modality.Capability{modality.CapabilityStreaming},
 				},
@@ -146,9 +151,9 @@ func TestResponsesEndpointFallsBackWhenNativePrimaryFails(t *testing.T) {
 			},
 		},
 	}
-	cfg.Routing.Aliases = map[string]string{"default-chat": "openai/gpt-4o"}
-	cfg.Routing.Fallbacks = []config.FallbackRule{{From: "openai/gpt-4o", To: []string{"deepseek/deepseek-chat"}, On: []string{"rate_limit", "server_error", "timeout"}}}
-	engine := newTestEngine(t, cfg)
+	cfg.Routing.Aliases = map[string]string{"default-chat": "openai/gpt-6.2-sol"}
+	cfg.Routing.Fallbacks = []config.FallbackRule{{From: "openai/gpt-6.2-sol", To: []string{"deepseek/deepseek-chat"}}}
+	engine := newGateway(t, Dependencies{Config: cfg})
 
 	req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"default-chat","input":"Hello"}`))
 	req.Header.Set("Content-Type", "application/json")
@@ -183,6 +188,9 @@ func TestMessagesEndpointUsesAnthropicNativeMessages(t *testing.T) {
 		}
 		if payload["system"] != "You are helpful." {
 			t.Fatalf("unexpected anthropic system prompt %#v", payload["system"])
+		}
+		if _, leaked := payload["routing"]; leaked {
+			t.Fatalf("Polaris routing leaked to Messages upstream: %#v", payload)
 		}
 
 		w.Header().Set("Content-Type", "application/json")
@@ -221,10 +229,11 @@ func TestMessagesEndpointUsesAnthropicNativeMessages(t *testing.T) {
 		},
 	}
 	cfg.Routing.Aliases = map[string]string{"default-chat": "anthropic/claude-sonnet-4-6"}
-	engine := newTestEngine(t, cfg)
+	engine := newGateway(t, Dependencies{Config: cfg})
 
 	body := strings.NewReader(`{
 		"model":"default-chat",
+		"routing":{"providers":["anthropic"]},
 		"system":"You are helpful.",
 		"max_tokens":128,
 		"messages":[{"role":"user","content":[{"type":"text","text":"What is the weather?"}]}]
@@ -296,7 +305,7 @@ func TestMessagesEndpointFallsBackWhenNativePrimaryFails(t *testing.T) {
 			"id":"chatcmpl-fallback",
 			"object":"chat.completion",
 			"created":1744329600,
-			"model":"gpt-4o",
+			"model":"gpt-6.2-sol",
 			"choices":[{"index":0,"message":{"role":"assistant","content":"Fallback message"},"finish_reason":"stop"}],
 			"usage":{"prompt_tokens":6,"completion_tokens":3,"total_tokens":9}
 		}`))
@@ -321,7 +330,7 @@ func TestMessagesEndpointFallsBackWhenNativePrimaryFails(t *testing.T) {
 			BaseURL: fallback.URL + "/v1",
 			Timeout: time.Second,
 			Models: map[string]config.ModelConfig{
-				"gpt-4o": {
+				"gpt-6.2-sol": {
 					Modality:     modality.ModalityChat,
 					Capabilities: []modality.Capability{modality.CapabilityStreaming},
 				},
@@ -329,17 +338,17 @@ func TestMessagesEndpointFallsBackWhenNativePrimaryFails(t *testing.T) {
 		},
 	}
 	cfg.Routing.Aliases = map[string]string{"default-chat": "anthropic/claude-sonnet-4-6"}
-	cfg.Routing.Fallbacks = []config.FallbackRule{{From: "anthropic/claude-sonnet-4-6", To: []string{"openai/gpt-4o"}, On: []string{"rate_limit", "server_error", "timeout"}}}
-	engine := newTestEngine(t, cfg)
+	cfg.Routing.Fallbacks = []config.FallbackRule{{From: "anthropic/claude-sonnet-4-6", To: []string{"openai/gpt-6.2-sol"}}}
+	engine := newGateway(t, Dependencies{Config: cfg})
 
-	req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(`{"model":"default-chat","messages":[{"role":"user","content":"Hello"}]}`))
+	req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(`{"model":"default-chat","max_tokens":128,"messages":[{"role":"user","content":"Hello"}]}`))
 	req.Header.Set("Content-Type", "application/json")
 	res := httptest.NewRecorder()
 	engine.ServeHTTP(res, req)
 	if res.Code != http.StatusOK {
 		t.Fatalf("expected fallback messages 200, got %d body=%s", res.Code, res.Body.String())
 	}
-	if got := res.Header().Get("X-Polaris-Fallback"); got != "openai/gpt-4o" {
+	if got := res.Header().Get("X-Polaris-Fallback"); got != "openai/gpt-6.2-sol" {
 		t.Fatalf("expected fallback header, got %q", got)
 	}
 	if primaryCalls != 1 || fallbackCalls != 1 {
@@ -350,8 +359,10 @@ func TestMessagesEndpointFallsBackWhenNativePrimaryFails(t *testing.T) {
 	}
 }
 
-func TestTokenCountEndpointReturnsEstimatedCounts(t *testing.T) {
-	engine := newTestEngine(t, testConfigWithOpenAIBaseURL(t, "http://example.invalid"))
+func TestTokenCountEndpointEstimatesWithoutTheProvider(t *testing.T) {
+	upstream := httptest.NewServer(http.NotFoundHandler())
+	defer upstream.Close()
+	engine := newGateway(t, Dependencies{Config: testConfigWithOpenAIBaseURL(t, upstream.URL)})
 
 	body := strings.NewReader(`{
 		"model":"default-chat",
@@ -376,13 +387,13 @@ func TestTokenCountEndpointReturnsEstimatedCounts(t *testing.T) {
 	if err := json.Unmarshal(res.Body.Bytes(), &response); err != nil {
 		t.Fatalf("decode token count response: %v", err)
 	}
-	if response.Model != "openai/gpt-4o" {
+	if response.Model != "openai/gpt-6.2-sol" {
 		t.Fatalf("unexpected model %q", response.Model)
 	}
 	if response.InputTokens <= 0 || response.OutputTokensEstimate != 16384 {
 		t.Fatalf("unexpected token counts %#v", response)
 	}
-	if response.Source != "tiktoken" || len(response.Notes) == 0 {
+	if response.Source != "estimated" || len(response.Notes) == 0 {
 		t.Fatalf("unexpected token count metadata %#v", response)
 	}
 }
@@ -420,7 +431,7 @@ func TestTokenCountEndpointUsesAnthropicNativeCounter(t *testing.T) {
 		"default-chat": "anthropic/claude-sonnet-4-6",
 	}
 
-	engine := newTestEngine(t, cfg)
+	engine := newGateway(t, Dependencies{Config: cfg})
 	body := strings.NewReader(`{
 		"model":"default-chat",
 		"messages":[{"role":"user","content":"Count these tokens please."}]
@@ -453,7 +464,7 @@ func TestTokenCountEndpointUsesAnthropicNativeCounter(t *testing.T) {
 
 func TestTokenCountEndpointUsesGeminiNativeCounter(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1beta/models/gemini-2.5-flash:countTokens" {
+		if r.URL.Path != "/v1beta/models/gemini-4-neon:countTokens" {
 			t.Fatalf("unexpected upstream path %s", r.URL.Path)
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -468,7 +479,7 @@ func TestTokenCountEndpointUsesGeminiNativeCounter(t *testing.T) {
 			BaseURL: upstream.URL,
 			Timeout: time.Second,
 			Models: map[string]config.ModelConfig{
-				"gemini-2.5-flash": {
+				"gemini-4-neon": {
 					Modality: modality.ModalityChat,
 					Capabilities: []modality.Capability{
 						modality.CapabilityStreaming,
@@ -481,10 +492,10 @@ func TestTokenCountEndpointUsesGeminiNativeCounter(t *testing.T) {
 		},
 	}
 	cfg.Routing.Aliases = map[string]string{
-		"default-chat": "google/gemini-2.5-flash",
+		"default-chat": "google/gemini-4-neon",
 	}
 
-	engine := newTestEngine(t, cfg)
+	engine := newGateway(t, Dependencies{Config: cfg})
 	body := strings.NewReader(`{
 		"model":"default-chat",
 		"requested_interface":"responses",
@@ -508,7 +519,7 @@ func TestTokenCountEndpointUsesGeminiNativeCounter(t *testing.T) {
 	if err := json.Unmarshal(res.Body.Bytes(), &response); err != nil {
 		t.Fatalf("decode token count response: %v", err)
 	}
-	if response.Model != "google/gemini-2.5-flash" || response.InputTokens != 31 {
+	if response.Model != "google/gemini-4-neon" || response.InputTokens != 31 {
 		t.Fatalf("unexpected token count response %#v", response)
 	}
 	if response.Source != "provider_reported" || response.OutputTokensEstimate != 8192 {
@@ -517,15 +528,19 @@ func TestTokenCountEndpointUsesGeminiNativeCounter(t *testing.T) {
 }
 
 func TestResponsesEndpointStreaming(t *testing.T) {
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = w.Write([]byte("data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"created_at\":1744329600,\"status\":\"in_progress\",\"model\":\"gpt-4o\",\"output\":[],\"usage\":{\"input_tokens\":0,\"output_tokens\":0,\"total_tokens\":0}}}\n\n"))
-		_, _ = w.Write([]byte("data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hello\"}\n\n"))
-		_, _ = w.Write([]byte("data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"created_at\":1744329601,\"status\":\"completed\",\"model\":\"gpt-4o\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hello\"}]}],\"usage\":{\"input_tokens\":8,\"output_tokens\":4,\"total_tokens\":12}}}\n\n"))
+		for _, event := range []string{
+			`{"type":"response.created","sequence_number":0,"response":{"id":"resp_1","object":"response","created_at":1744329600,"status":"in_progress","model":"gpt-6.2-sol","output":[],"usage":null}}`,
+			`{"type":"response.output_text.delta","sequence_number":1,"item_id":"msg_1","output_index":0,"content_index":0,"delta":"Hello"}`,
+			`{"type":"response.completed","sequence_number":2,"response":{"id":"resp_1","object":"response","created_at":1744329601,"status":"completed","model":"gpt-6.2-sol","output":[{"type":"message","id":"msg_1","status":"completed","role":"assistant","content":[{"type":"output_text","text":"Hello","annotations":[]}]}],"usage":{"input_tokens":8,"output_tokens":4,"total_tokens":12}}}`,
+		} {
+			_, _ = fmt.Fprintf(w, "data: %s\n\n", event)
+		}
 	}))
 	defer upstream.Close()
 
-	engine := newTestEngine(t, testConfigWithOpenAIBaseURL(t, upstream.URL))
+	engine := newGateway(t, Dependencies{Config: testConfigWithOpenAIBaseURL(t, upstream.URL)})
 
 	req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"default-chat","input":"Hello","stream":true}`))
 	req.Header.Set("Content-Type", "application/json")
@@ -535,7 +550,7 @@ func TestResponsesEndpointStreaming(t *testing.T) {
 		t.Fatalf("expected /v1/responses stream 200, got %d body=%s", res.Code, res.Body.String())
 	}
 	body := res.Body.String()
-	for _, needle := range []string{`"type":"response.created"`, `"type":"response.output_text.delta"`, `"type":"response.completed"`, `"model":"openai/gpt-4o"`, `"total_tokens":12`} {
+	for _, needle := range []string{`"type":"response.created"`, `"type":"response.output_text.delta"`, `"type":"response.completed"`, `"model":"openai/gpt-6.2-sol"`, `"total_tokens":12`} {
 		if !strings.Contains(body, needle) {
 			t.Fatalf("expected stream body to contain %q, got %s", needle, body)
 		}
@@ -577,9 +592,9 @@ func TestMessagesEndpointStreaming(t *testing.T) {
 		},
 	}
 	cfg.Routing.Aliases = map[string]string{"default-chat": "anthropic/claude-sonnet-4-6"}
-	engine := newTestEngine(t, cfg)
+	engine := newGateway(t, Dependencies{Config: cfg})
 
-	req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(`{"model":"default-chat","messages":[{"role":"user","content":"Hello"}],"stream":true}`))
+	req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(`{"model":"default-chat","max_tokens":128,"messages":[{"role":"user","content":"Hello"}],"stream":true}`))
 	req.Header.Set("Content-Type", "application/json")
 	res := httptest.NewRecorder()
 	engine.ServeHTTP(res, req)

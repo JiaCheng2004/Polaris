@@ -11,11 +11,17 @@
   ],
   "created": 1744329600,
   "id": "chatcmpl-contract",
-  "model": "openai/gpt-4o",
+  "model": "openai/gpt-6.2-sol",
   "object": "chat.completion",
   "usage": {
     "completion_tokens": 3,
+    "completion_tokens_details": {
+      "reasoning_tokens": 0
+    },
     "prompt_tokens": 4,
+    "prompt_tokens_details": {
+      "cached_tokens": 0
+    },
     "source": "provider_reported",
     "total_tokens": 7
   }

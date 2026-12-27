@@ -10,238 +10,185 @@ import (
 	"time"
 )
 
-func TestWatcherTriggersReloadOnSignal(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "polaris.yaml")
-	if err := os.WriteFile(path, []byte("version: 2\nruntime:\n  server:\n    host: 127.0.0.1\n"), 0o600); err != nil {
-		t.Fatalf("write config: %v", err)
+// watched is a configuration in a directory of its own, and what its watcher reports.
+type watched struct {
+	t       *testing.T
+	dir     string
+	watcher *Watcher
+	reports chan string
+	errors  chan error
+	signals chan os.Signal
+}
+
+func watch(t *testing.T, debounce time.Duration, files map[string]string) *watched {
+	t.Helper()
+	w := &watched{t: t, dir: t.TempDir(), reports: make(chan string, 100), errors: make(chan error, 1000), signals: make(chan os.Signal, 1)}
+	for name, content := range files {
+		w.write(name, content)
 	}
-
-	triggered := make(chan string, 1)
-	watcher, err := NewWatcher(path, 25*time.Millisecond, func(trigger string) {
-		triggered <- trigger
-	}, func(err error) {
-		t.Fatalf("unexpected watcher error: %v", err)
-	})
-	if err != nil {
-		t.Fatalf("NewWatcher() error = %v", err)
+	var err error
+	if w.watcher, err = NewWatcher(filepath.Join(w.dir, "polaris.yaml"), debounce); err != nil {
+		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = w.watcher.Close() })
+	return w
+}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+func (w *watched) run(ctx context.Context) {
+	w.watcher.Run(ctx, w.signals, func(cause string) { w.reports <- cause }, func(err error) { w.errors <- err })
+}
 
-	signals := make(chan os.Signal, 1)
-	go watcher.Run(ctx, signals)
+func (w *watched) write(name, content string) {
+	w.t.Helper()
+	path := filepath.Join(w.dir, name)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		w.t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		w.t.Fatal(err)
+	}
+}
 
-	signals <- syscall.SIGHUP
-
+// reported waits for a report whose cause begins with cause.
+func (w *watched) reported(cause string) {
+	w.t.Helper()
 	select {
-	case trigger := <-triggered:
-		if !strings.HasPrefix(trigger, "signal:") {
-			t.Fatalf("expected signal trigger, got %q", trigger)
+	case got := <-w.reports:
+		if !strings.HasPrefix(got, cause) {
+			w.t.Fatalf("cause = %q, want %s…", got, cause)
 		}
+	case err := <-w.errors:
+		w.t.Fatal(err)
 	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for signal-triggered reload")
+		w.t.Fatal("nothing was reported")
 	}
 }
 
-func TestWatcherDebouncesFileChanges(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "polaris.yaml")
-	if err := os.WriteFile(path, []byte("version: 2\n"), 0o600); err != nil {
-		t.Fatalf("write config: %v", err)
-	}
-
-	triggered := make(chan string, 4)
-	watcher, err := NewWatcher(path, 50*time.Millisecond, func(trigger string) {
-		triggered <- trigger
-	}, func(err error) {
-		t.Fatalf("unexpected watcher error: %v", err)
-	})
-	if err != nil {
-		t.Fatalf("NewWatcher() error = %v", err)
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	go watcher.Run(ctx, make(chan os.Signal))
-
-	if err := os.WriteFile(path, []byte("version: 2\n"), 0o600); err != nil {
-		t.Fatalf("write updated config: %v", err)
-	}
-	if err := os.WriteFile(path, []byte("version: 2\nproviders: {}\n"), 0o600); err != nil {
-		t.Fatalf("write updated config again: %v", err)
-	}
-
-	var first string
-	select {
-	case first = <-triggered:
-		if !strings.HasPrefix(first, "fsnotify:") {
-			t.Fatalf("expected fsnotify trigger, got %q", first)
+// settled lets reports pass until there are none for a while.
+func (w *watched) settled() {
+	for {
+		select {
+		case <-w.reports:
+		case <-time.After(150 * time.Millisecond):
+			return
 		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for fsnotify-triggered reload")
-	}
-
-	select {
-	case extra := <-triggered:
-		t.Fatalf("expected debounced single reload, got extra trigger %q", extra)
-	case <-time.After(150 * time.Millisecond):
 	}
 }
 
-func TestWatcherTriggersReloadOnImportedFileChange(t *testing.T) {
-	dir := t.TempDir()
-	importPath := filepath.Join(dir, "provider.yaml")
-	if err := os.WriteFile(importPath, []byte("version: 2\n"), 0o600); err != nil {
-		t.Fatalf("write imported config: %v", err)
-	}
-	path := filepath.Join(dir, "polaris.yaml")
-	if err := os.WriteFile(path, []byte("version: 2\nimports:\n  - ./provider.yaml\n"), 0o600); err != nil {
-		t.Fatalf("write config: %v", err)
-	}
-
-	triggered := make(chan string, 1)
-	watcher, err := NewWatcher(path, 25*time.Millisecond, func(trigger string) {
-		triggered <- trigger
-	}, func(err error) {
-		t.Fatalf("unexpected watcher error: %v", err)
-	})
-	if err != nil {
-		t.Fatalf("NewWatcher() error = %v", err)
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go watcher.Run(ctx, make(chan os.Signal))
-
-	if err := os.WriteFile(importPath, []byte("version: 2\nproviders: {}\n"), 0o600); err != nil {
-		t.Fatalf("write updated imported config: %v", err)
-	}
-
+func (w *watched) quiet() {
+	w.t.Helper()
 	select {
-	case trigger := <-triggered:
-		if !strings.HasPrefix(trigger, "fsnotify:") {
-			t.Fatalf("expected fsnotify trigger, got %q", trigger)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for imported file reload")
-	}
-}
-
-func TestWatcherRefreshesNewImportsAfterReload(t *testing.T) {
-	dir := t.TempDir()
-	importDir := filepath.Join(dir, "providers")
-	if err := os.Mkdir(importDir, 0o700); err != nil {
-		t.Fatalf("create import dir: %v", err)
-	}
-	importPath := filepath.Join(importDir, "provider.yaml")
-	if err := os.WriteFile(importPath, []byte("version: 2\n"), 0o600); err != nil {
-		t.Fatalf("write imported config: %v", err)
-	}
-	path := filepath.Join(dir, "polaris.yaml")
-	if err := os.WriteFile(path, []byte("version: 2\n"), 0o600); err != nil {
-		t.Fatalf("write config: %v", err)
-	}
-
-	triggered := make(chan string, 8)
-	watcher, err := NewWatcher(path, 25*time.Millisecond, func(trigger string) {
-		triggered <- trigger
-	}, func(err error) {
-		t.Fatalf("unexpected watcher error: %v", err)
-	})
-	if err != nil {
-		t.Fatalf("NewWatcher() error = %v", err)
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go watcher.Run(ctx, make(chan os.Signal))
-
-	if err := os.WriteFile(path, []byte("version: 2\nimports:\n  - ./providers/provider.yaml\n"), 0o600); err != nil {
-		t.Fatalf("write config with import: %v", err)
-	}
-	trigger := waitForWatcherTrigger(t, triggered)
-	if !strings.HasPrefix(trigger, "fsnotify:") {
-		t.Fatalf("expected fsnotify trigger, got %q", trigger)
-	}
-	drainWatcherTriggers(triggered, 150*time.Millisecond)
-	if _, exists := watcher.files[filepath.Clean(importPath)]; !exists {
-		t.Fatalf("expected watcher to track newly imported config %s", importPath)
-	}
-	if _, exists := watcher.fileWatches[filepath.Clean(importPath)]; !exists {
-		t.Fatalf("expected watcher to watch newly imported config file %s", importPath)
-	}
-
-	if err := os.WriteFile(importPath, []byte("version: 2\nproviders: {}\n"), 0o600); err != nil {
-		t.Fatalf("write updated imported config: %v", err)
-	}
-	trigger = waitForWatcherTrigger(t, triggered)
-	if !strings.HasPrefix(trigger, "fsnotify:") {
-		t.Fatalf("expected fsnotify trigger for new import, got %q", trigger)
-	}
-}
-
-func TestWatcherStopsTrackingRemovedImports(t *testing.T) {
-	dir := t.TempDir()
-	importPath := filepath.Join(dir, "provider.yaml")
-	if err := os.WriteFile(importPath, []byte("version: 2\n"), 0o600); err != nil {
-		t.Fatalf("write imported config: %v", err)
-	}
-	path := filepath.Join(dir, "polaris.yaml")
-	if err := os.WriteFile(path, []byte("version: 2\nimports:\n  - ./provider.yaml\n"), 0o600); err != nil {
-		t.Fatalf("write config: %v", err)
-	}
-
-	triggered := make(chan string, 8)
-	watcher, err := NewWatcher(path, 25*time.Millisecond, func(trigger string) {
-		triggered <- trigger
-	}, func(err error) {
-		t.Fatalf("unexpected watcher error: %v", err)
-	})
-	if err != nil {
-		t.Fatalf("NewWatcher() error = %v", err)
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go watcher.Run(ctx, make(chan os.Signal))
-
-	if err := os.WriteFile(path, []byte("version: 2\n"), 0o600); err != nil {
-		t.Fatalf("write config without import: %v", err)
-	}
-	trigger := waitForWatcherTrigger(t, triggered)
-	if !strings.HasPrefix(trigger, "fsnotify:") {
-		t.Fatalf("expected fsnotify trigger, got %q", trigger)
-	}
-	drainWatcherTriggers(triggered, 150*time.Millisecond)
-
-	if err := os.WriteFile(importPath, []byte("version: 2\nproviders: {}\n"), 0o600); err != nil {
-		t.Fatalf("write removed imported config: %v", err)
-	}
-	select {
-	case trigger := <-triggered:
-		t.Fatalf("expected removed import to be ignored, got trigger %q", trigger)
+	case cause := <-w.reports:
+		w.t.Fatalf("another report: %q", cause)
 	case <-time.After(200 * time.Millisecond):
 	}
 }
 
-func waitForWatcherTrigger(t *testing.T, triggered <-chan string) string {
-	t.Helper()
-	select {
-	case trigger := <-triggered:
-		return trigger
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for watcher trigger")
-	}
-	return ""
+func TestWatcherReportsSignals(t *testing.T) {
+	w := watch(t, 25*time.Millisecond, map[string]string{"polaris.yaml": "version: 3\n"})
+	go w.run(t.Context())
+	w.signals <- syscall.SIGHUP
+	w.reported("signal:")
 }
 
-func drainWatcherTriggers(triggered <-chan string, quiet time.Duration) {
-	for {
-		select {
-		case <-triggered:
-		case <-time.After(quiet):
-			return
+func TestWatcherReportsChangesOnce(t *testing.T) {
+	w := watch(t, 50*time.Millisecond, map[string]string{"polaris.yaml": "version: 3\n"})
+	go w.run(t.Context())
+	w.write("polaris.yaml", "version: 3\n")
+	w.write("polaris.yaml", "version: 3\nproviders: {}\n")
+	w.reported("fsnotify:")
+	w.quiet()
+}
+
+// The gateway reads the configuration after the watcher has begun and before it runs.
+func TestWatcherReportsChangesFromItsBeginning(t *testing.T) {
+	w := watch(t, 25*time.Millisecond, map[string]string{"polaris.yaml": "version: 3\n"})
+	w.write("polaris.yaml", "version: 3\nproviders: {}\n")
+	go w.run(t.Context())
+	w.reported("fsnotify:")
+}
+
+func TestWatcherFollowsImports(t *testing.T) {
+	const importing = "version: 3\nimports: [./providers/provider.yaml]\n"
+	w := watch(t, 25*time.Millisecond, map[string]string{"polaris.yaml": "version: 3\n", "providers/provider.yaml": "version: 3\n"})
+	go w.run(t.Context())
+
+	w.write("polaris.yaml", importing)
+	w.reported("fsnotify:")
+	w.settled()
+	w.write("providers/provider.yaml", "version: 3\nproviders: {}\n")
+	w.reported("fsnotify:")
+	w.settled()
+	w.write("polaris.yaml", "version: 3\n")
+	w.reported("fsnotify:")
+	w.settled()
+	w.write("providers/provider.yaml", "version: 3\n")
+	w.quiet()
+}
+
+// Another process may write to the directory of the configuration all the time.
+func TestWatcherHandlesUnrelatedFilesInTheDirectory(t *testing.T) {
+	const debounce = 50 * time.Millisecond
+	w := watch(t, debounce, map[string]string{"polaris.yaml": "version: 3\n"})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { w.run(ctx); close(done) }()
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for index := 0; ; index++ {
+			select {
+			case <-stop:
+				return
+			case <-time.After(2 * time.Millisecond):
+				_ = os.WriteFile(filepath.Join(w.dir, "polaris.db"), []byte(strings.Repeat("x", index%100)), 0o600)
+			}
 		}
+	}()
+
+	w.quiet()
+	// The missing import makes every look at the configuration visible as an error.
+	started := time.Now()
+	w.write("polaris.yaml", "version: 3\nimports: [missing.yaml]\n")
+	select {
+	case <-w.reports:
+	case <-time.After(2 * time.Second):
+		t.Fatal("nothing was reported")
 	}
+	w.quiet()
+	close(stop)
+	<-stopped
+	cancel()
+	<-done
+	if reads, limit := len(w.errors), int(time.Since(started)/debounce)+1; reads == 0 || reads > limit {
+		t.Errorf("the configuration was read %d times, want between 1 and %d", reads, limit)
+	}
+}
+
+func TestWatcherFollowsAReplacedFile(t *testing.T) {
+	w := watch(t, 25*time.Millisecond, map[string]string{"polaris.yaml": "version: 3\n"})
+	path := filepath.Join(w.dir, "polaris.yaml")
+	go w.run(t.Context())
+	for range 3 {
+		w.write("polaris.yaml.tmp", "version: 3\nrouting: {}\n")
+		if err := os.Rename(path+".tmp", path); err != nil {
+			t.Fatal(err)
+		}
+		w.reported("fsnotify:")
+		w.settled()
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-w.reports: // and an error, because there is no configuration
+	case <-time.After(2 * time.Second):
+		t.Fatal("nothing was reported")
+	}
+	w.settled()
+	for len(w.errors) > 0 {
+		t.Log("without a configuration:", <-w.errors)
+	}
+	w.write("polaris.yaml", "version: 3\n")
+	w.reported("fsnotify:")
 }

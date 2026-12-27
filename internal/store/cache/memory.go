@@ -1,125 +1,147 @@
 package cache
 
 import (
+	"container/list"
 	"context"
+	"fmt"
 	"strconv"
 	"sync"
 	"time"
 )
 
-const defaultSweepInterval = time.Minute
-
+// Memory is a cache for a single process.
 type Memory struct {
-	items sync.Map
-	stop  chan struct{}
-	stopO sync.Once
+	mu         sync.Mutex
+	entries    map[string]*entry
+	namespaces map[string]*list.List // of *entry, the oldest first
+	crowd      int                   // the number of entries that makes it look for expired ones
 }
 
-type memoryItem struct {
-	mu        sync.Mutex
-	value     string
-	expiresAt time.Time
+const smallCrowd = 1024
+
+type entry struct {
+	key, value string
+	expires    time.Time // zero if never
+	namespace  string
+	place      *list.Element // in its namespace, if it has one
+}
+
+func (e *entry) expired(now time.Time) bool {
+	return !e.expires.IsZero() && !now.Before(e.expires)
 }
 
 func NewMemory() *Memory {
-	return newMemory(defaultSweepInterval)
-}
-
-func newMemory(sweepInterval time.Duration) *Memory {
-	m := &Memory{stop: make(chan struct{})}
-	if sweepInterval > 0 {
-		go m.sweepLoop(sweepInterval)
-	}
-	return m
+	return &Memory{entries: map[string]*entry{}, namespaces: map[string]*list.List{}, crowd: smallCrowd}
 }
 
 func (m *Memory) Get(_ context.Context, key string) (string, bool, error) {
-	raw, ok := m.items.Load(key)
-	if !ok {
-		return "", false, nil
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if found := m.find(key); found != nil {
+		return found.value, true, nil
 	}
-
-	item := raw.(*memoryItem)
-	item.mu.Lock()
-	defer item.mu.Unlock()
-
-	if item.expired(time.Now()) {
-		m.items.Delete(key)
-		return "", false, nil
-	}
-	return item.value, true, nil
+	return "", false, nil
 }
 
 func (m *Memory) Set(_ context.Context, key, value string, ttl time.Duration) error {
-	item := &memoryItem{
-		value:     value,
-		expiresAt: time.Now().Add(ttl),
-	}
-	m.items.Store(key, item)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.add(key, value, ttl)
 	return nil
 }
 
-func (m *Memory) Increment(_ context.Context, key string, ttl time.Duration) (int64, error) {
-	now := time.Now()
-	raw, _ := m.items.LoadOrStore(key, &memoryItem{value: "0", expiresAt: now.Add(ttl)})
-	item := raw.(*memoryItem)
-
-	item.mu.Lock()
-	defer item.mu.Unlock()
-
-	if item.expired(now) {
-		item.value = "0"
+func (m *Memory) SetBounded(_ context.Context, namespace, key, value string, ttl time.Duration, maxEntries int) error {
+	if err := checkBound(namespace, key, maxEntries); err != nil {
+		return err
 	}
-	current, err := strconv.ParseInt(item.value, 10, 64)
-	if err != nil {
-		current = 0
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	added := m.add(key, value, ttl)
+	members := m.namespaces[namespace]
+	if members == nil {
+		members = list.New()
+		m.namespaces[namespace] = members
 	}
-	current++
-	item.value = strconv.FormatInt(current, 10)
-	item.expiresAt = now.Add(ttl)
-	return current, nil
-}
-
-func (m *Memory) Ping(context.Context) error {
+	added.namespace, added.place = namespace, members.PushBack(added)
+	for members.Len() > maxEntries {
+		m.remove(members.Front().Value.(*entry))
+	}
 	return nil
 }
 
-func (m *Memory) Close() error {
-	m.stopO.Do(func() { close(m.stop) })
-	return nil
-}
-
-// sweepLoop periodically evicts expired entries. Without it, keys that embed a
-// rotating component (rate-limit window starts) accumulate forever, since Get
-// only evicts the specific key it reads (B5a).
-func (m *Memory) sweepLoop(interval time.Duration) {
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-m.stop:
-			return
-		case now := <-ticker.C:
-			m.sweep(now)
+func (m *Memory) IncrementWithin(_ context.Context, key string, limit int64, ttl time.Duration) (int64, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	counter, count := m.find(key), int64(0)
+	if counter != nil {
+		var err error
+		if count, err = strconv.ParseInt(counter.value, 10, 64); err != nil {
+			return 0, false, fmt.Errorf("the value of %q is not a counter", key)
 		}
+	}
+	if count >= limit {
+		return count, false, nil
+	}
+	if counter == nil {
+		counter = m.add(key, "", ttl)
+	}
+	count++
+	counter.value, counter.expires = strconv.FormatInt(count, 10), expiry(ttl)
+	return count, true, nil
+}
+
+func (m *Memory) Ping(context.Context) error { return nil }
+
+func (m *Memory) Close() error { return nil }
+
+func (m *Memory) find(key string) *entry {
+	found := m.entries[key]
+	if found != nil && found.expired(time.Now()) {
+		m.remove(found)
+		return nil
+	}
+	return found
+}
+
+func (m *Memory) add(key, value string, ttl time.Duration) *entry {
+	if earlier := m.entries[key]; earlier != nil {
+		m.remove(earlier)
+	}
+	// Nobody asks again for most keys, such as those of the rate limiter, which contain
+	// the time, so reading alone would not remove them. Looking for them whenever the
+	// cache has doubled costs little for each entry.
+	if len(m.entries) >= m.crowd {
+		m.sweep(time.Now())
+		m.crowd = max(smallCrowd, 2*len(m.entries))
+	}
+	added := &entry{key: key, value: value, expires: expiry(ttl)}
+	m.entries[key] = added
+	return added
+}
+
+func (m *Memory) remove(e *entry) {
+	delete(m.entries, e.key)
+	if e.place == nil {
+		return
+	}
+	members := m.namespaces[e.namespace]
+	members.Remove(e.place)
+	if members.Len() == 0 {
+		delete(m.namespaces, e.namespace)
 	}
 }
 
 func (m *Memory) sweep(now time.Time) {
-	m.items.Range(func(key, raw any) bool {
-		item := raw.(*memoryItem)
-		item.mu.Lock()
-		expired := item.expired(now)
-		item.mu.Unlock()
-		if expired {
-			// CompareAndDelete only removes the exact entry we examined, so a
-			// concurrent Set that replaced it is preserved.
-			m.items.CompareAndDelete(key, raw)
+	for _, e := range m.entries {
+		if e.expired(now) {
+			m.remove(e)
 		}
-		return true
-	})
+	}
 }
 
-func (i *memoryItem) expired(now time.Time) bool {
-	return !i.expiresAt.IsZero() && now.After(i.expiresAt)
+func expiry(ttl time.Duration) time.Time {
+	if ttl <= 0 {
+		return time.Time{}
+	}
+	return time.Now().Add(ttl)
 }

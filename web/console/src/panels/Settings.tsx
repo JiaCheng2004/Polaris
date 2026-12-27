@@ -1,47 +1,46 @@
-import { useConnection } from "../state/connection";
-import { useTheme } from "../state/theme";
 import { KeyVal, PageHeader, Panel } from "../components/ui";
+import { useConn, useConnection } from "../state/connection";
+import { useTheme } from "../state/theme";
 
 export function Settings() {
-  const { conn, caps, disconnect } = useConnection();
-  const { theme, mode, setTheme, setMode } = useTheme();
+  const { disconnect } = useConnection();
+  const { client, project, canAdministerProject, credentialID } = useConn();
+  const { theme, setTheme } = useTheme();
 
   return (
     <div>
       <PageHeader title="Settings" />
       <div className="grid">
         <Panel className="col-6" title="Connection">
-          <KeyVal k="Gateway">{conn ? new URL(conn.baseURL).host : "not connected"}</KeyVal>
-          <KeyVal k="Control plane">{caps.controlPlaneEnabled ? "enabled" : "disabled"}</KeyVal>
-          <KeyVal k="Token">session-scoped, redacted</KeyVal>
-          <div style={{ marginTop: 16 }}>
-            <button className="btn btn-danger btn-sm" onClick={disconnect}>
+          <KeyVal k="Gateway">{new URL(client.baseURL).host}</KeyVal>
+          <KeyVal k="Project">{project?.slug ?? "none (evaluation mode)"}</KeyVal>
+          <KeyVal k="Access">{canAdministerProject ? "project administrator" : "read only"}</KeyVal>
+          <KeyVal k="Credential">kept in memory only</KeyVal>
+          {credentialID && <KeyVal k="Credential id">{credentialID}</KeyVal>}
+          <div className="panel-actions">
+            <button type="button" className="btn btn-danger btn-sm" onClick={disconnect}>
               Disconnect
             </button>
           </div>
         </Panel>
 
         <Panel className="col-6" title="Appearance">
-          <div className="field" style={{ marginBottom: 16 }}>
-            <label>Theme</label>
-            <div style={{ display: "flex", gap: 8 }}>
-              {(["light", "dark"] as const).map((t) => (
-                <button key={t} className={`btn btn-sm ${theme === t ? "btn-primary" : ""}`} onClick={() => setTheme(t)}>
-                  {t}
+          <fieldset className="field fieldset-reset">
+            <legend>Theme</legend>
+            <div className="button-group">
+              {(["system", "light", "dark"] as const).map((option) => (
+                <button
+                  type="button"
+                  key={option}
+                  aria-pressed={theme === option}
+                  className={`btn btn-sm ${theme === option ? "btn-primary" : ""}`}
+                  onClick={() => setTheme(option)}
+                >
+                  {option}
                 </button>
               ))}
             </div>
-          </div>
-          <div className="field">
-            <label>Mode</label>
-            <div style={{ display: "flex", gap: 8 }}>
-              {(["standard", "advanced"] as const).map((m) => (
-                <button key={m} className={`btn btn-sm ${mode === m ? "btn-primary" : ""}`} onClick={() => setMode(m)}>
-                  {m}
-                </button>
-              ))}
-            </div>
-          </div>
+          </fieldset>
         </Panel>
       </div>
     </div>

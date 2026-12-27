@@ -1,0 +1,2 @@
+# Licences of all files (make reuse-check). Lock file: scripts/ci/requirements.sh --write
+reuse[charset-normalizer]==6.3.0

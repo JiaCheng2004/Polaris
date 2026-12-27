@@ -10,12 +10,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
-	"strconv"
 	"strings"
 
 	"github.com/JiaCheng2004/Polaris/internal/apierror"
 	"github.com/JiaCheng2004/Polaris/internal/modality"
+	"github.com/JiaCheng2004/Polaris/internal/provider/core"
+	"github.com/JiaCheng2004/Polaris/internal/provider/mediaresponse"
+	"github.com/JiaCheng2004/Polaris/internal/transport"
 )
 
 const (
@@ -26,12 +29,16 @@ const (
 	bytedanceTTSResource1ID = "seed-tts-1.0"
 	bytedanceSTTResourceID  = "volc.bigasr.auc_turbo"
 	bytedanceSTTSuccessCode = "20000000"
+	maxTTSEventBytes        = 8 << 20
+	maxVoiceErrorBytes      = 64 << 10
 )
 
 type VoiceAdapter struct {
-	client   *Client
-	model    string
-	endpoint string
+	client             *Client
+	model              string
+	endpoint           string
+	maxAudioBytes      int64
+	maxTranscriptBytes int64
 }
 
 type ttsRequest struct {
@@ -152,32 +159,45 @@ func (a *VoiceAdapter) TextToSpeech(ctx context.Context, req *modality.TTSReques
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "text/event-stream")
 
-	resp, err := a.client.httpClient.Do(httpReq)
+	resp, err := doAuthenticatedMediaRequest(a.client.httpClient, httpReq)
 	if err != nil {
 		return nil, translateTransportError(err, "ByteDance")
 	}
 	defer func() {
 		_ = resp.Body.Close()
 	}()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, apierror.NewError(http.StatusBadGateway, "provider_error", "provider_invalid_response", "", "ByteDance returned an invalid voice response.")
+	if err := rejectBytedanceMediaRedirect(resp); err != nil {
+		return nil, err
 	}
 	if resp.StatusCode >= http.StatusBadRequest {
+		body, err := mediaresponse.ReadAll(resp.Body, resp.ContentLength, maxVoiceErrorBytes, "ByteDance", "voice error response")
+		if err != nil {
+			return nil, err
+		}
 		var parsed ttsResponse
 		if err := json.Unmarshal(body, &parsed); err == nil {
 			return nil, bytedanceVoiceError(resp.StatusCode, parsed.Code, parsed.Message)
 		}
 		return nil, bytedanceVoiceError(resp.StatusCode, 0, strings.TrimSpace(string(body)))
 	}
+	if err := mediaresponse.ValidateContentType(resp.Header.Get("Content-Type"), "ByteDance", "TTS stream", "text/event-stream"); err != nil {
+		transport.MarkProviderResponseFailure(resp.Body, err)
+		return nil, err
+	}
 
-	audioData, err := bytedanceDecodeTTSStream(body)
+	audioData, err := bytedanceDecodeTTSStream(
+		resp.Body,
+		resp.ContentLength,
+		mediaresponse.EffectiveLimit(a.maxAudioBytes, mediaresponse.DefaultAudioBytes),
+	)
 	if err != nil {
+		transport.MarkProviderResponseFailure(resp.Body, err)
 		return nil, err
 	}
 	if len(audioData) == 0 {
-		return nil, apierror.NewError(http.StatusBadGateway, "provider_error", "provider_invalid_response", "", "ByteDance returned an empty audio payload.")
+		responseErr := apierror.InvalidResponse("ByteDance returned an empty audio payload.")
+		transport.MarkProviderResponseFailure(resp.Body, responseErr)
+		return nil, responseErr
 	}
 
 	return &modality.AudioResponse{
@@ -220,28 +240,46 @@ func (a *VoiceAdapter) SpeechToText(ctx context.Context, req *modality.STTReques
 	httpReq.Header.Set("X-Api-Request-Id", requestID)
 	httpReq.Header.Set("X-Api-Sequence", "-1")
 
-	resp, err := a.client.httpClient.Do(httpReq)
+	resp, err := doAuthenticatedMediaRequest(a.client.httpClient, httpReq)
 	if err != nil {
 		return nil, translateTransportError(err, "ByteDance")
 	}
 	defer func() {
 		_ = resp.Body.Close()
 	}()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, apierror.NewError(http.StatusBadGateway, "provider_error", "provider_invalid_response", "", "ByteDance returned an invalid transcription response.")
+	if err := rejectBytedanceMediaRedirect(resp); err != nil {
+		return nil, err
 	}
-
 	apiStatus := strings.TrimSpace(resp.Header.Get("X-Api-Status-Code"))
 	apiMessage := strings.TrimSpace(resp.Header.Get("X-Api-Message"))
-	if resp.StatusCode >= http.StatusBadRequest || apiStatus != "" && apiStatus != bytedanceSTTSuccessCode {
+	isError := resp.StatusCode >= http.StatusBadRequest || apiStatus != "" && apiStatus != bytedanceSTTSuccessCode
+	if !isError {
+		if err := mediaresponse.ValidateContentType(resp.Header.Get("Content-Type"), "ByteDance", "transcription response", "application/json", "text/json"); err != nil {
+			transport.MarkProviderResponseFailure(resp.Body, err)
+			return nil, err
+		}
+	}
+
+	body, err := mediaresponse.ReadAll(
+		resp.Body,
+		resp.ContentLength,
+		mediaresponse.EffectiveLimit(a.maxTranscriptBytes, mediaresponse.DefaultTranscriptBytes),
+		"ByteDance",
+		"transcription response",
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	if isError {
 		return nil, bytedanceSTTError(resp.StatusCode, apiStatus, apiMessage, body)
 	}
 
 	var parsed sttResponse
 	if err := json.Unmarshal(body, &parsed); err != nil {
-		return nil, apierror.NewError(http.StatusBadGateway, "provider_error", "provider_invalid_response", "", "ByteDance returned an invalid STT JSON response.")
+		responseErr := apierror.InvalidResponse("ByteDance returned an invalid STT JSON response.")
+		transport.MarkProviderResponseFailure(resp.Body, responseErr)
+		return nil, responseErr
 	}
 
 	response := normalizeBytedanceTranscript(parsed, req)
@@ -271,7 +309,7 @@ func bytedanceEncoding(format string) (string, string, error) {
 	case "pcm":
 		return "pcm", "audio/pcm", nil
 	default:
-		return "", "", apierror.NewError(http.StatusBadRequest, "invalid_request_error", "unsupported_response_format", "response_format", "Requested response format is not supported by ByteDance TTS 2.0.")
+		return "", "", apierror.InvalidRequest("unsupported_response_format", "response_format", "Requested response format is not supported by ByteDance TTS 2.0.")
 	}
 }
 
@@ -288,7 +326,7 @@ func bytedanceVoiceError(status int, code int, message string) error {
 	case status >= http.StatusInternalServerError:
 		return apierror.NewError(http.StatusBadGateway, "provider_error", "provider_server_error", "", message)
 	case code >= 3001 && code < 4000:
-		return apierror.NewError(http.StatusBadRequest, "invalid_request_error", "provider_bad_request", "", message)
+		return apierror.InvalidRequest("provider_bad_request", "", message)
 	default:
 		return apierror.NewError(http.StatusBadGateway, "provider_error", "provider_error", "", message)
 	}
@@ -304,13 +342,13 @@ func bytedanceSTTError(status int, apiStatus string, message string, body []byte
 
 	switch apiStatus {
 	case "20000003":
-		return apierror.NewError(http.StatusBadRequest, "invalid_request_error", "silent_audio", "file", message)
+		return apierror.InvalidRequest("silent_audio", "file", message)
 	case "45000001":
-		return apierror.NewError(http.StatusBadRequest, "invalid_request_error", "provider_bad_request", "file", message)
+		return apierror.InvalidRequest("provider_bad_request", "file", message)
 	case "45000002":
-		return apierror.NewError(http.StatusBadRequest, "invalid_request_error", "empty_audio", "file", message)
+		return apierror.InvalidRequest("empty_audio", "file", message)
 	case "45000151":
-		return apierror.NewError(http.StatusBadRequest, "invalid_request_error", "unsupported_audio_format", "file", message)
+		return apierror.InvalidRequest("unsupported_audio_format", "file", message)
 	case "55000031":
 		return apierror.NewError(http.StatusBadGateway, "provider_error", "provider_server_busy", "", message)
 	}
@@ -347,105 +385,33 @@ func normalizeBytedanceTranscript(parsed sttResponse, req *modality.STTRequest) 
 		})
 	}
 
-	response := &modality.TranscriptResponse{
+	return &modality.TranscriptResponse{
 		Text:     parsed.Result.Text,
 		Language: strings.TrimSpace(req.Language),
 		Duration: parsed.AudioInfo.Duration / 1000,
 		Segments: segments,
-		Format:   req.ResponseFormat,
 	}
-
-	switch strings.ToLower(strings.TrimSpace(req.ResponseFormat)) {
-	case "text":
-		response.Raw = []byte(parsed.Result.Text)
-		response.ContentType = "text/plain; charset=utf-8"
-	case "srt":
-		response.Raw = []byte(bytedanceSRT(parsed.Result.Text, parsed.Result.Utterances, parsed.AudioInfo.Duration))
-		response.ContentType = "application/x-subrip; charset=utf-8"
-	case "vtt":
-		response.Raw = []byte(bytedanceVTT(parsed.Result.Text, parsed.Result.Utterances, parsed.AudioInfo.Duration))
-		response.ContentType = "text/vtt; charset=utf-8"
-	default:
-		response.ContentType = "application/json"
-	}
-
-	return response
-}
-
-func bytedanceSRT(fullText string, utterances []sttUtterance, durationMs float64) string {
-	var builder strings.Builder
-	items := subtitleUtterances(fullText, utterances, int(durationMs))
-	for index, utterance := range items {
-		builder.WriteString(strconv.Itoa(index + 1))
-		builder.WriteString("\n")
-		builder.WriteString(formatSubtitleTime(utterance.StartTime, false))
-		builder.WriteString(" --> ")
-		builder.WriteString(formatSubtitleTime(utterance.EndTime, false))
-		builder.WriteString("\n")
-		builder.WriteString(strings.TrimSpace(utterance.Text))
-		builder.WriteString("\n\n")
-	}
-	return builder.String()
-}
-
-func bytedanceVTT(fullText string, utterances []sttUtterance, durationMs float64) string {
-	var builder strings.Builder
-	builder.WriteString("WEBVTT\n\n")
-	items := subtitleUtterances(fullText, utterances, int(durationMs))
-	for _, utterance := range items {
-		builder.WriteString(formatSubtitleTime(utterance.StartTime, true))
-		builder.WriteString(" --> ")
-		builder.WriteString(formatSubtitleTime(utterance.EndTime, true))
-		builder.WriteString("\n")
-		builder.WriteString(strings.TrimSpace(utterance.Text))
-		builder.WriteString("\n\n")
-	}
-	return builder.String()
-}
-
-func subtitleUtterances(fullText string, utterances []sttUtterance, durationMs int) []sttUtterance {
-	if len(utterances) > 0 {
-		return utterances
-	}
-	if strings.TrimSpace(fullText) == "" {
-		return nil
-	}
-	return []sttUtterance{{
-		StartTime: 0,
-		EndTime:   durationMs,
-		Text:      fullText,
-	}}
-}
-
-func formatSubtitleTime(ms int, vtt bool) string {
-	if ms < 0 {
-		ms = 0
-	}
-	hours := ms / 3600000
-	minutes := (ms % 3600000) / 60000
-	seconds := (ms % 60000) / 1000
-	millis := ms % 1000
-	separator := ","
-	if vtt {
-		separator = "."
-	}
-	return fmt.Sprintf("%02d:%02d:%02d%s%03d", hours, minutes, seconds, separator, millis)
 }
 
 func bytedanceSTTModelName(requestModel string, fallbackModel string) string {
-	switch providerModelName(requestModel, fallbackModel) {
+	switch core.ProviderModelName(requestModel, fallbackModel) {
 	case "", "doubao-asr-flash", "doubao-stt-flash", "doubao-asr-2.0", "doubao-recording-asr-2.0":
 		return "bigmodel"
 	default:
-		return providerModelName(requestModel, fallbackModel)
+		return core.ProviderModelName(requestModel, fallbackModel)
 	}
 }
 
-func bytedanceDecodeTTSStream(body []byte) ([]byte, error) {
-	scanner := bufio.NewScanner(bytes.NewReader(body))
-	scanner.Buffer(make([]byte, 0, 64*1024), 10*1024*1024)
+func bytedanceDecodeTTSStream(body io.Reader, contentLength, maxAudioBytes int64) ([]byte, error) {
+	wireLimit := bytedanceTTSWireLimit(maxAudioBytes)
+	if contentLength > wireLimit {
+		return nil, mediaresponse.TooLarge("ByteDance", "TTS stream", wireLimit)
+	}
+	limited := &io.LimitedReader{R: body, N: wireLimit + 1}
+	scanner := bufio.NewScanner(limited)
+	scanner.Buffer(make([]byte, 0, 64*1024), maxTTSEventBytes)
 
-	audio := make([]byte, 0, len(body))
+	audio := make([]byte, 0)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if !strings.HasPrefix(line, "data:") {
@@ -459,7 +425,7 @@ func bytedanceDecodeTTSStream(body []byte) ([]byte, error) {
 
 		var parsed ttsResponse
 		if err := json.Unmarshal([]byte(payload), &parsed); err != nil {
-			return nil, apierror.NewError(http.StatusBadGateway, "provider_error", "provider_invalid_response", "", "ByteDance returned an invalid TTS stream event.")
+			return nil, apierror.InvalidResponse("ByteDance returned an invalid TTS stream event.")
 		}
 		if parsed.Code != 0 && parsed.Code != bytedanceTTSSuccessCode {
 			return nil, bytedanceVoiceError(http.StatusOK, parsed.Code, parsed.Message)
@@ -468,21 +434,47 @@ func bytedanceDecodeTTSStream(body []byte) ([]byte, error) {
 			continue
 		}
 
-		chunk, err := base64.StdEncoding.DecodeString(parsed.Data)
+		encoded := strings.TrimSpace(parsed.Data)
+		remaining := maxAudioBytes - int64(len(audio))
+		decodedLength := base64.StdEncoding.DecodedLen(len(encoded))
+		if strings.HasSuffix(encoded, "=") {
+			decodedLength--
+			if strings.HasSuffix(encoded, "==") {
+				decodedLength--
+			}
+		}
+		if remaining < 0 || int64(decodedLength) > remaining {
+			return nil, mediaresponse.TooLarge("ByteDance", "audio response", maxAudioBytes)
+		}
+		chunk, err := base64.StdEncoding.DecodeString(encoded)
 		if err != nil {
-			return nil, apierror.NewError(http.StatusBadGateway, "provider_error", "provider_invalid_response", "", "ByteDance returned invalid base64 audio data.")
+			return nil, apierror.InvalidResponse("ByteDance returned invalid base64 audio data.")
 		}
 		audio = append(audio, chunk...)
 	}
 
 	if err := scanner.Err(); err != nil {
-		return nil, apierror.NewError(http.StatusBadGateway, "provider_error", "provider_invalid_response", "", "ByteDance returned an unreadable TTS stream.")
+		return nil, apierror.InvalidResponse("ByteDance returned an unreadable TTS stream.")
+	}
+	if limited.N == 0 {
+		return nil, mediaresponse.TooLarge("ByteDance", "TTS stream", wireLimit)
 	}
 	return audio, nil
 }
 
+func bytedanceTTSWireLimit(maxAudioBytes int64) int64 {
+	if maxAudioBytes <= 0 {
+		maxAudioBytes = mediaresponse.DefaultAudioBytes
+	}
+	const envelopeAllowance int64 = 1 << 20
+	if maxAudioBytes > (math.MaxInt64-envelopeAllowance)/3*2 {
+		return math.MaxInt64 - 1
+	}
+	return maxAudioBytes + maxAudioBytes/2 + envelopeAllowance
+}
+
 func bytedanceTTSResourceID(requestModel string, fallbackModel string) string {
-	switch providerModelName(requestModel, fallbackModel) {
+	switch core.ProviderModelName(requestModel, fallbackModel) {
 	case "", "doubao-tts", "doubao-tts-2.0", "seed-tts-2.0":
 		return bytedanceTTSResource2ID
 	case "doubao-tts-1.0", "seed-tts-1.0":

@@ -1,0 +1,24 @@
+title = "Polaris"
+
+[extend]
+useDefault = true
+
+# Exact values that look like secrets and are none.
+[[allowlists]]
+description = "The application key of Volcengine's realtime protocol, which is the same for everyone"
+regexes = ['''^PlgvMymc7f3tQnJ6$''']
+
+[[allowlists]]
+description = "Made-up keys in tests, documents and examples"
+regexes = [
+  '''^7fc719b7-50ce-4a6b-8b37-b8e3a71dcdf2$''',
+  '''^AKIAIOSFODNN7EXAMPLE$''',
+  '''^ASIAABCDEFGHIJKLMNOP$''',
+  '''^plr_prod_018f_secret$''',
+  '''^polaris-sk-live-(123|[0-9a-f]{8})$''',
+  '''^sk-live-0123456789$''',
+]
+
+[[allowlists]]
+description = "Names of models, and a word after Valkey"
+regexes = ['''^(grok|llama)-[a-z0-9.-]+$''', '''^S3-compatible$''']

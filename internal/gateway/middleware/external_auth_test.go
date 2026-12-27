@@ -3,217 +3,168 @@ package middleware
 import (
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"reflect"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/JiaCheng2004/Polaris/internal/apierror"
 	"github.com/JiaCheng2004/Polaris/internal/config"
-	gwruntime "github.com/JiaCheng2004/Polaris/internal/gateway/runtime"
 	"github.com/JiaCheng2004/Polaris/internal/modality"
-	"github.com/gin-gonic/gin"
 )
 
-func TestAuthenticateExternalSignedHeadersValidClaims(t *testing.T) {
-	now := time.Date(2026, 4, 25, 12, 0, 0, 0, time.UTC)
-	secret := "external-test-secret"
-	req := signedExternalAuthRequest(t, secret, now, map[string]any{
-		"sub":                  "user_123",
-		"project_id":           "proj_123",
-		"key_id":               "key_123",
-		"is_admin":             true,
-		"rate_limit":           "12/min",
-		"allowed_models":       []string{"openai/*"},
-		"allowed_modalities":   []string{"chat"},
-		"allowed_toolsets":     []string{"tools_public"},
-		"allowed_mcp_bindings": []string{"mcp_public"},
-		"policy_models":        []string{"openai/gpt-5.5"},
-		"policy_modalities":    []string{"chat"},
-		"policy_toolsets":      []string{"tools_public"},
-		"policy_mcp_bindings":  []string{"mcp_public"},
-		"expires_at":           now.Add(time.Minute).Format(time.RFC3339),
-	})
+// The example in docs/AUTHENTICATION.md. The signature has been calculated with openssl.
+const (
+	exampleSecret    = "external-test-secret"
+	exampleTime      = 1777118400
+	exampleClaims    = `{"sub":"ada","project_id":"proj_1","allowed_models":["openai/*"],"allowed_modalities":["chat"]}`
+	exampleSignature = "7b3f746d16ef6a2aa0afce5a361e26c70b7b63d3666741b791e4903609a9d568"
+)
 
-	auth, err := authenticateExternalSignedHeaders(req, externalAuthTestConfig(secret), now, newExternalAuthCache())
+func externalConfig() config.ExternalAuthConfig {
+	return config.ExternalAuthConfig{Provider: "signed_headers", SharedSecret: exampleSecret, MaxClockSkew: time.Minute}
+}
+
+func encodeClaims(claims string) string { return base64.RawURLEncoding.EncodeToString([]byte(claims)) }
+
+func externalRequest(claims, timestamp, signature string) *http.Request {
+	request := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+	request.Header.Set(externalClaimsHeader, claims)
+	request.Header.Set(externalTimestampHeader, timestamp)
+	request.Header.Set(externalSignatureHeader, signature)
+	return request
+}
+
+// vouch returns a request that the proxy has signed.
+func vouch(claims string, at time.Time) *http.Request {
+	timestamp, encoded := strconv.FormatInt(at.Unix(), 10), encodeClaims(claims)
+	return externalRequest(encoded, timestamp, hex.EncodeToString(signExternalClaims(exampleSecret, timestamp, encoded)))
+}
+
+func TestExternalCaller(t *testing.T) {
+	documentation, err := os.ReadFile("../../../docs/AUTHENTICATION.md")
 	if err != nil {
-		t.Fatalf("authenticateExternalSignedHeaders() error = %v", err)
+		t.Fatal(err)
+	}
+	for _, text := range []string{exampleSecret, strconv.Itoa(exampleTime), exampleClaims, exampleSignature} {
+		if !strings.Contains(string(documentation), text) {
+			t.Errorf("the documentation does not contain %s", text)
+		}
 	}
 
-	if auth.Mode != string(config.AuthModeExternal) || auth.TokenSource != "external" {
-		t.Fatalf("unexpected auth source: %#v", auth)
+	now := time.Unix(exampleTime, 0)
+	want := AuthContext{
+		ProjectID: "proj_1", KeyID: "external:ada", OwnerID: "ada", AllowedModels: []string{"openai/*"},
+		AllowedModalities: []modality.Modality{modality.ModalityChat}, TokenSource: "external",
 	}
-	if auth.OwnerID != "user_123" || auth.ProjectID != "proj_123" || auth.KeyID != "key_123" || !auth.IsAdmin {
-		t.Fatalf("unexpected auth identity: %#v", auth)
-	}
-	if !ScopeAllowed(auth.AllowedModels, auth.PolicyModels, "openai/gpt-5.5") {
-		t.Fatalf("expected signed claims to allow openai/gpt-5.5")
-	}
-	if ScopeAllowed(auth.AllowedModels, auth.PolicyModels, "anthropic/claude-sonnet-4-6") {
-		t.Fatalf("expected signed claims to block anthropic model")
-	}
-	if !ModalityScopeAllowed(auth.AllowedModalities, auth.PolicyModalities, modality.ModalityChat) {
-		t.Fatalf("expected signed claims to allow chat modality")
-	}
-	if ModalityScopeAllowed(auth.AllowedModalities, auth.PolicyModalities, modality.ModalityImage) {
-		t.Fatalf("expected signed claims to block image modality")
-	}
-}
-
-func TestAuthenticateExternalSignedHeadersDefaults(t *testing.T) {
-	now := time.Date(2026, 4, 25, 12, 0, 0, 0, time.UTC)
-	secret := "external-test-secret"
-	req := signedExternalAuthRequest(t, secret, now, map[string]any{
-		"sub": "user_123",
-	})
-
-	auth, err := authenticateExternalSignedHeaders(req, externalAuthTestConfig(secret), now, newExternalAuthCache())
-	if err != nil {
-		t.Fatalf("authenticateExternalSignedHeaders() error = %v", err)
-	}
-
-	if auth.KeyID != "external:user_123" {
-		t.Fatalf("expected derived key ID, got %q", auth.KeyID)
-	}
-	if !ScopeAllowed(auth.AllowedModels, nil, "any/provider-model") {
-		t.Fatalf("expected default wildcard model scope")
-	}
-	if !ModalityScopeAllowed(auth.AllowedModalities, nil, modality.ModalityVideo) {
-		t.Fatalf("expected default all-modality scope")
+	padded := base64.URLEncoding.EncodeToString([]byte(exampleClaims))
+	timestamp := strconv.Itoa(exampleTime)
+	for name, request := range map[string]*http.Request{
+		"as documented":     externalRequest(encodeClaims(exampleClaims), timestamp, exampleSignature),
+		"with a version":    externalRequest(encodeClaims(exampleClaims), timestamp, "v1="+exampleSignature),
+		"in capital digits": externalRequest(encodeClaims(exampleClaims), timestamp, strings.ToUpper(exampleSignature)),
+		"padded claims":     externalRequest(padded, timestamp, hex.EncodeToString(signExternalClaims(exampleSecret, timestamp, padded))),
+		"a slow clock":      vouch(exampleClaims, now.Add(-time.Minute)),
+		"a fast clock":      vouch(exampleClaims, now.Add(time.Minute)),
+	} {
+		if got, err := externalCaller(request, externalConfig(), now); err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: caller = %+v, %v\nwant %+v", name, got, err, want)
+		}
 	}
 }
 
-func TestAuthenticateExternalSignedHeadersRejectsMissingHeaders(t *testing.T) {
-	now := time.Date(2026, 4, 25, 12, 0, 0, 0, time.UTC)
-	req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
-
-	_, err := authenticateExternalSignedHeaders(req, externalAuthTestConfig("secret"), now, newExternalAuthCache())
-	assertExternalAuthError(t, err, "missing_external_auth")
-}
-
-func TestAuthenticateExternalSignedHeadersRejectsBadSignature(t *testing.T) {
-	now := time.Date(2026, 4, 25, 12, 0, 0, 0, time.UTC)
-	req := signedExternalAuthRequest(t, "secret", now, map[string]any{
-		"sub": "user_123",
-	})
-	req.Header.Set(externalAuthSignatureHeader, "v1="+hex.EncodeToString([]byte("bad-signature")))
-
-	_, err := authenticateExternalSignedHeaders(req, externalAuthTestConfig("secret"), now, newExternalAuthCache())
-	assertExternalAuthError(t, err, "invalid_external_auth_signature")
-}
-
-func TestAuthenticateExternalSignedHeadersRejectsExpiredTimestamp(t *testing.T) {
-	now := time.Date(2026, 4, 25, 12, 0, 0, 0, time.UTC)
-	secret := "secret"
-	req := signedExternalAuthRequest(t, secret, now.Add(-2*time.Minute), map[string]any{
-		"sub": "user_123",
-	})
-
-	_, err := authenticateExternalSignedHeaders(req, externalAuthTestConfig(secret), now, newExternalAuthCache())
-	assertExternalAuthError(t, err, "external_auth_timestamp_expired")
-}
-
-func TestAuthenticateExternalSignedHeadersRejectsExpiredClaims(t *testing.T) {
-	now := time.Date(2026, 4, 25, 12, 0, 0, 0, time.UTC)
-	secret := "secret"
-	req := signedExternalAuthRequest(t, secret, now, map[string]any{
-		"sub":        "user_123",
-		"expires_at": now.Add(-time.Second).Format(time.RFC3339),
-	})
-
-	_, err := authenticateExternalSignedHeaders(req, externalAuthTestConfig(secret), now, newExternalAuthCache())
-	assertExternalAuthError(t, err, "external_auth_claims_expired")
-}
-
-func TestExternalAuthMiddlewareSetsContext(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-
-	now := time.Now().UTC()
-	secret := "external-test-secret"
-	cfg := config.Default()
-	cfg.Auth.Mode = config.AuthModeExternal
-	cfg.Auth.External = externalAuthTestConfig(secret)
-	holder := gwruntime.NewHolder(&cfg, nil)
-
-	router := gin.New()
-	router.Use(Auth(holder, nil, nil, nil, nil))
-	router.GET("/protected", func(c *gin.Context) {
-		auth := GetAuthContext(c)
-		c.JSON(http.StatusOK, gin.H{
-			"key_id":       auth.KeyID,
-			"project_id":   auth.ProjectID,
-			"is_admin":     auth.IsAdmin,
-			"token_source": auth.TokenSource,
-		})
-	})
-
-	req := signedExternalAuthRequest(t, secret, now, map[string]any{
-		"sub":        "user_123",
-		"project_id": "proj_123",
-		"is_admin":   true,
-	})
-	recorder := httptest.NewRecorder()
-	router.ServeHTTP(recorder, req)
-
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("expected status 200, got %d: %s", recorder.Code, recorder.Body.String())
-	}
-	var body map[string]any
-	if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
-		t.Fatalf("decode response: %v", err)
-	}
-	if body["key_id"] != "external:user_123" || body["project_id"] != "proj_123" || body["token_source"] != "external" || body["is_admin"] != true {
-		t.Fatalf("unexpected middleware auth context response: %v", body)
+func TestExternalClaims(t *testing.T) {
+	now := time.Unix(exampleTime, 0)
+	for claims, want := range map[string]AuthContext{
+		`{"sub":"ada"}`: {KeyID: "external:ada", OwnerID: "ada", AllowedModels: everything(), AllowedModalities: allModalities()},
+		`{"sub":"ada","key_id":"k","key_prefix":"p","is_admin":true,"rate_limit":"5/min","allowed_models":[],"allowed_modalities":[],"expires_at":null}`: {
+			KeyID: "k", OwnerID: "ada", KeyPrefix: "p", IsAdmin: true, RateLimit: "5/min", AllowedModels: []string{"*"}, AllowedModalities: allModalities(),
+		},
+		`{"sub":"ada","allowed_models":[""],"allowed_toolsets":["t"],"allowed_mcp_bindings":["b"],"policy_models":["m"],"policy_modalities":["image"],` +
+			`"policy_toolsets":["pt"],"policy_mcp_bindings":["pb"],"expires_at":` + strconv.Itoa(exampleTime+1) + `}`: {
+			KeyID: "external:ada", OwnerID: "ada", AllowedModels: []string{""}, AllowedModalities: allModalities(), AllowedToolsets: []string{"t"}, AllowedMCPBindings: []string{"b"},
+			PolicyModels: []string{"m"}, PolicyModalities: []modality.Modality{modality.ModalityImage}, PolicyToolsets: []string{"pt"}, PolicyMCPBindings: []string{"pb"},
+		},
+		`{"sub":"ada","expires_at":"` + now.Add(time.Second).Format(time.RFC3339) + `"}`: {
+			KeyID: "external:ada", OwnerID: "ada", AllowedModels: everything(), AllowedModalities: allModalities(),
+		},
+	} {
+		want.TokenSource = "external"
+		if got, err := externalCaller(vouch(claims, now), externalConfig(), now); err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: caller = %+v, %v\nwant %+v", claims, got, err, want)
+		}
 	}
 }
 
-func externalAuthTestConfig(secret string) config.ExternalAuthConfig {
-	return config.ExternalAuthConfig{
-		Provider:     externalAuthProviderSigned,
-		SharedSecret: secret,
-		MaxClockSkew: time.Minute,
-		CacheTTL:     time.Minute,
+func TestExternalRefusals(t *testing.T) {
+	now := time.Unix(exampleTime, 0)
+	timestamp, claims := strconv.Itoa(exampleTime), encodeClaims(exampleClaims)
+	other := encodeClaims(strings.Replace(exampleClaims, "ada", "bob", 1))
+	// The largest claims, and one character more.
+	large := `{"sub":"` + strings.Repeat("a", 32<<10-10) + `"}`
+	for name, test := range map[string]struct {
+		request *http.Request
+		code    string // empty if it is accepted
+	}{
+		"no claims":                {externalRequest("", timestamp, exampleSignature), "missing_external_auth"},
+		"no time":                  {externalRequest(claims, "", exampleSignature), "missing_external_auth"},
+		"no signature":             {externalRequest(claims, timestamp, ""), "missing_external_auth"},
+		"the claims of another":    {externalRequest(other, timestamp, exampleSignature), "invalid_external_auth_signature"},
+		"another time":             {externalRequest(claims, strconv.Itoa(exampleTime+1), exampleSignature), "invalid_external_auth_signature"},
+		"a moved line break":       {externalRequest(claims[1:], timestamp+claims[:1], exampleSignature), "invalid_external_auth_timestamp"},
+		"part of the signature":    {externalRequest(claims, timestamp, exampleSignature[:62]), "invalid_external_auth_signature"},
+		"more than the signature":  {externalRequest(claims, timestamp, exampleSignature+"00"), "invalid_external_auth_signature"},
+		"an empty signature":       {externalRequest(claims, timestamp, "v1="), "invalid_external_auth_signature"},
+		"no hexadecimal signature": {externalRequest(claims, timestamp, strings.Repeat("x", 64)), "invalid_external_auth_signature"},
+		"half a signature":         {externalRequest(claims, timestamp, exampleSignature+"x"), "invalid_external_auth_signature"},
+		"a date":                   {externalRequest(claims, "2026-04-25T12:00:00Z", exampleSignature), "invalid_external_auth_timestamp"},
+		"a huge time":              {externalRequest(claims, strings.Repeat("9", 30), exampleSignature), "invalid_external_auth_timestamp"},
+		"the end of time":          {vouch(exampleClaims, time.Unix(1<<62, 0)), "external_auth_timestamp_expired"},
+		"the beginning of time":    {vouch(exampleClaims, time.Unix(-1<<62, 0)), "external_auth_timestamp_expired"},
+		"too old":                  {vouch(exampleClaims, now.Add(-time.Minute-time.Second)), "external_auth_timestamp_expired"},
+		"too early":                {vouch(exampleClaims, now.Add(time.Minute+time.Second)), "external_auth_timestamp_expired"},
+		"the largest claims":       {vouch(large, now), ""},
+		"too large claims":         {vouch(large+"   ", now), "invalid_external_auth_claims"},
+		"no subject":               {vouch(`{"project_id":"proj_1"}`, now), "invalid_external_auth_claims"},
+		"a blank subject":          {vouch(`{"sub":" "}`, now), "invalid_external_auth_claims"},
+		"two subjects":             {vouch(`{"sub":"ada","sub":"bob"}`, now), "invalid_external_auth_claims"},
+		"an unknown claim":         {vouch(`{"sub":"ada","admin":true}`, now), "invalid_external_auth_claims"},
+		"another spelling":         {vouch(`{"sub":"ada","Is_Admin":true}`, now), "invalid_external_auth_claims"},
+		"an unknown modality":      {vouch(`{"sub":"ada","allowed_modalities":["smell"]}`, now), "invalid_external_auth_claims"},
+		"an unknown policy":        {vouch(`{"sub":"ada","policy_modalities":["smell"]}`, now), "invalid_external_auth_claims"},
+		"no object":                {vouch(`["ada"]`, now), "invalid_external_auth_claims"},
+		"an unclear end":           {vouch(`{"sub":"ada","expires_at":"tomorrow"}`, now), "invalid_external_auth_claims"},
+		"at the end":               {vouch(`{"sub":"ada","expires_at":`+timestamp+`}`, now), "external_auth_claims_expired"},
+	} {
+		_, err := externalCaller(test.request, externalConfig(), now)
+		if test.code == "" && err == nil {
+			continue
+		}
+		if refusal := apierror.From(err); test.code == "" || err == nil || refusal.Status != http.StatusUnauthorized || refusal.Code != test.code {
+			t.Errorf("%s: %v, want %q", name, err, test.code)
+		}
+	}
+
+	// Without a secret, everybody could sign.
+	unprotected := externalConfig()
+	unprotected.SharedSecret = ""
+	request := externalRequest(claims, timestamp, hex.EncodeToString(signExternalClaims("", timestamp, claims)))
+	if _, err := externalCaller(request, unprotected, now); err == nil || apierror.From(err).Code != "external_auth_secret_missing" {
+		t.Errorf("without a secret: %v", err)
 	}
 }
 
-func signedExternalAuthRequest(t *testing.T, secret string, now time.Time, claims map[string]any) *http.Request {
-	t.Helper()
-
-	claimsJSON, err := json.Marshal(claims)
-	if err != nil {
-		t.Fatalf("marshal claims: %v", err)
+func TestExternalAuthentication(t *testing.T) {
+	var seen AuthContext
+	engine := authFixture{mode: config.AuthModeExternal, adapt: func(cfg *config.Config) { cfg.Auth.External = externalConfig() }}.router(&seen)
+	if response := serve(engine, vouch(exampleClaims, time.Now())); response.Code != http.StatusNoContent {
+		t.Fatalf("status = %d: %s", response.Code, response.Body)
 	}
-	encodedClaims := base64.RawURLEncoding.EncodeToString(claimsJSON)
-	timestamp := strconv.FormatInt(now.Unix(), 10)
-	signature := hex.EncodeToString(signExternalAuth(secret, timestamp, encodedClaims))
-
-	req := httptest.NewRequest(http.MethodGet, "/protected", nil)
-	req.Header.Set(externalAuthClaimsHeader, encodedClaims)
-	req.Header.Set(externalAuthTimestampHeader, timestamp)
-	req.Header.Set(externalAuthSignatureHeader, "v1="+signature)
-	return req
-}
-
-func assertExternalAuthError(t *testing.T, err error, code string) {
-	t.Helper()
-	if err == nil {
-		t.Fatalf("expected %s error, got nil", code)
+	if seen.Mode != "external" || seen.OwnerID != "ada" || !seen.AllowsModel("openai/x") || seen.AllowsModel("google/x") {
+		t.Errorf("caller = %+v", seen)
 	}
-	var authErr externalAuthError
-	if !errorsAsExternalAuth(err, &authErr) {
-		t.Fatalf("expected externalAuthError, got %T: %v", err, err)
-	}
-	if authErr.code != code {
-		t.Fatalf("expected error code %q, got %q", code, authErr.code)
-	}
-}
-
-func errorsAsExternalAuth(err error, target *externalAuthError) bool {
-	authErr, ok := err.(externalAuthError)
-	if !ok {
-		return false
-	}
-	*target = authErr
-	return true
 }

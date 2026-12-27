@@ -1,29 +1,27 @@
-import type { Usage } from './generated/types.gen';
+import type {
+  ChatCompletionChunk,
+  MessagesErrorEvent,
+  ResponsesErrorEvent,
+  MessagesStreamEvent as ReportedMessagesEvent,
+  ResponsesStreamEvent as ReportedResponsesEvent,
+} from './generated/types.gen';
 
-// Streaming chat shapes. The gateway's streaming responses are OpenAI-compatible
-// SSE and are not part of the request/response OpenAPI schemas, so they are
-// defined here by hand.
+/** One choice within a chat chunk. */
+export type ChatCompletionChunkChoice = ChatCompletionChunk['choices'][number];
 
-/** ChatCompletionChunk is one streamed chunk of a chat completion. */
-export interface ChatCompletionChunk {
-  id: string;
-  object: string;
-  created: number;
-  model: string;
-  choices: ChatCompletionChunkChoice[];
-  /** Present on the final chunk. */
-  usage?: Usage;
-}
+/** What a chat chunk adds to its choice. */
+export type ChatCompletionChunkDelta = ChatCompletionChunkChoice['delta'];
 
-/** ChatCompletionChunkChoice is one choice within a streamed chunk. */
-export interface ChatCompletionChunkChoice {
-  index: number;
-  delta: ChatCompletionChunkDelta;
-  finish_reason?: string | null;
-}
+// A stream throws the error that an event reports, so nobody sees those events.
 
-/** ChatCompletionChunkDelta is the incremental delta for a streamed choice. */
-export interface ChatCompletionChunkDelta {
-  role?: string;
-  content?: string;
-}
+/**
+ * One event of a streamed `/v1/responses` answer. A provider that has the same
+ * format can send events of further types.
+ */
+export type ResponsesStreamEvent = Exclude<ReportedResponsesEvent, ResponsesErrorEvent>;
+
+/**
+ * One event of a streamed `/v1/messages` answer. A provider that has the same
+ * format can send events of further types.
+ */
+export type MessagesStreamEvent = Exclude<ReportedMessagesEvent, MessagesErrorEvent>;

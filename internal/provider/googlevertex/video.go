@@ -1,325 +1,185 @@
 package googlevertex
 
 import (
+	"bufio"
 	"context"
-	"encoding/base64"
-	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"strings"
 
 	"github.com/JiaCheng2004/Polaris/internal/apierror"
 	"github.com/JiaCheng2004/Polaris/internal/modality"
+	"github.com/JiaCheng2004/Polaris/internal/provider/common/remotemedia"
+	"github.com/JiaCheng2004/Polaris/internal/provider/core"
+	"github.com/JiaCheng2004/Polaris/internal/tempfile"
+	"github.com/JiaCheng2004/Polaris/internal/transport"
 )
 
+const maxImageBytes int64 = 20 << 20
+
+// VideoAdapter runs video jobs. A job is a long-running operation of Vertex AI,
+// and its ID is the name of that operation.
 type VideoAdapter struct {
 	client *Client
 	model  string
+	media  remotemedia.Client
 }
 
-type vertexVideoRequest struct {
-	Instances  []vertexVideoInstance `json:"instances"`
-	Parameters vertexVideoParams     `json:"parameters"`
+func NewVideoAdapter(client *Client, model string, media remotemedia.Client) *VideoAdapter {
+	return &VideoAdapter{client: client, model: model, media: media}
 }
 
-type vertexVideoInstance struct {
-	Prompt    string           `json:"prompt,omitempty"`
-	Image     *vertexImageData `json:"image,omitempty"`
-	LastFrame *vertexImageData `json:"lastFrame,omitempty"`
+type videoRequest struct {
+	Instances  [1]videoInstance `json:"instances"`
+	Parameters videoParameters  `json:"parameters"`
 }
 
-type vertexImageData struct {
-	MimeType           string `json:"mimeType"`
-	BytesBase64Encoded string `json:"bytesBase64Encoded,omitempty"`
-	GCSURI             string `json:"gcsUri,omitempty"`
+type videoInstance struct {
+	Prompt          string           `json:"prompt"`
+	Image           *image           `json:"image,omitempty"`
+	LastFrame       *image           `json:"lastFrame,omitempty"`
+	ReferenceImages []referenceImage `json:"referenceImages,omitempty"`
 }
 
-type vertexVideoParams struct {
+type referenceImage struct {
+	Image *image `json:"image"`
+	Type  string `json:"referenceType"`
+}
+
+type image struct {
+	MediaType string `json:"mimeType"`
+	Content   string `json:"bytesBase64Encoded"`
+}
+
+type videoParameters struct {
 	DurationSeconds int    `json:"durationSeconds,omitempty"`
 	AspectRatio     string `json:"aspectRatio,omitempty"`
 	Resolution      string `json:"resolution,omitempty"`
-	GenerateAudio   bool   `json:"generateAudio"`
-	SampleCount     int    `json:"sampleCount,omitempty"`
-}
-
-type vertexOperation struct {
-	Name     string                `json:"name"`
-	Done     bool                  `json:"done"`
-	Response *vertexVideoResponse  `json:"response"`
-	Error    *vertexOperationError `json:"error"`
-}
-
-type vertexOperationError struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
-	Status  string `json:"status"`
-}
-
-type vertexVideoResponse struct {
-	Videos []vertexVideoOutput `json:"videos"`
-}
-
-type vertexVideoOutput struct {
-	MimeType           string `json:"mimeType"`
-	GCSURI             string `json:"gcsUri"`
-	BytesBase64Encoded string `json:"bytesBase64Encoded"`
-}
-
-func NewVideoAdapter(client *Client, model string) *VideoAdapter {
-	return &VideoAdapter{
-		client: client,
-		model:  model,
-	}
+	GenerateAudio   bool   `json:"generateAudio"` // on by default
+	SampleCount     int    `json:"sampleCount"`
 }
 
 func (a *VideoAdapter) Generate(ctx context.Context, req *modality.VideoRequest) (*modality.VideoJob, error) {
-	instance := vertexVideoInstance{
-		Prompt: strings.TrimSpace(req.Prompt),
+	instance, err := a.translate(ctx, req)
+	if err != nil {
+		return nil, err
 	}
-	if strings.TrimSpace(req.FirstFrame) != "" {
-		image, err := vertexImageFromReference(ctx, a.client, req.FirstFrame)
-		if err != nil {
-			return nil, err
-		}
-		instance.Image = image
-	}
-	if strings.TrimSpace(req.LastFrame) != "" {
-		image, err := vertexImageFromReference(ctx, a.client, req.LastFrame)
-		if err != nil {
-			return nil, err
-		}
-		instance.LastFrame = image
-	}
-
-	payload := vertexVideoRequest{
-		Instances: []vertexVideoInstance{instance},
-		Parameters: vertexVideoParams{
+	resp, err := a.client.call(ctx, "predictLongRunning", req.Model, a.model, videoRequest{
+		Instances: [1]videoInstance{instance},
+		Parameters: videoParameters{
 			DurationSeconds: req.Duration,
 			AspectRatio:     req.AspectRatio,
 			Resolution:      req.Resolution,
 			GenerateAudio:   req.WithAudio,
 			SampleCount:     1,
 		},
-	}
-
-	var operation vertexOperation
-	path := "/v1/" + a.client.endpoint(providerModelName(req.Model, a.model)) + ":predictLongRunning"
-	if err := a.client.JSON(ctx, http.MethodPost, path, payload, &operation); err != nil {
+	}, transport.WithLongBody())
+	if err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(operation.Name) == "" {
-		return nil, apierror.NewError(http.StatusBadGateway, "provider_error", "provider_invalid_response", "", "Google Vertex did not return an operation name.")
+	var started operation
+	if err := a.client.ReadJSON(resp, maxOperationBytes, &started, func() error {
+		if started.Name == "" {
+			return apierror.InvalidResponse("Google Vertex did not return an operation name.")
+		}
+		return nil
+	}); err != nil {
+		return nil, err
 	}
-	return &modality.VideoJob{
-		JobID:  operation.Name,
-		Status: "queued",
-		Model:  firstNonEmpty(req.Model, a.model),
-	}, nil
+	return &modality.VideoJob{JobID: started.Name, Status: modality.VideoQueued, Model: core.FirstNonEmpty(req.Model, a.model)}, nil
+}
+
+func (a *VideoAdapter) translate(ctx context.Context, req *modality.VideoRequest) (videoInstance, error) {
+	instance := videoInstance{Prompt: req.Prompt}
+	switch {
+	case len(req.ReferenceVideos) > 0:
+		return instance, apierror.InvalidRequest("reference_videos_not_supported", "reference_videos", "Google Vertex does not accept reference videos.")
+	case req.Audio != "":
+		return instance, apierror.InvalidRequest("audio_not_supported", "audio", "Google Vertex does not accept audio for a video.")
+	}
+	images := remotemedia.NewImages(a.media, maxImageBytes)
+	var err error
+	if instance.Image, err = loadImage(ctx, images, req.FirstFrame, "first_frame"); err != nil {
+		return instance, err
+	}
+	if instance.LastFrame, err = loadImage(ctx, images, req.LastFrame, "last_frame"); err != nil {
+		return instance, err
+	}
+	for _, reference := range req.ReferenceImages {
+		loaded, err := loadImage(ctx, images, reference, "reference_images")
+		if err != nil {
+			return instance, err
+		}
+		if loaded != nil {
+			instance.ReferenceImages = append(instance.ReferenceImages, referenceImage{Image: loaded, Type: "asset"})
+		}
+	}
+	return instance, nil
 }
 
 func (a *VideoAdapter) GetStatus(ctx context.Context, jobID string) (*modality.VideoStatus, error) {
-	operation, err := a.fetchOperation(ctx, jobID)
+	fetched, err := a.fetchOperation(ctx, jobID, nil)
 	if err != nil {
 		return nil, err
 	}
-	if !operation.Done {
-		return &modality.VideoStatus{
-			JobID:  jobID,
-			Status: "processing",
-		}, nil
-	}
-	if operation.Error != nil {
-		code := strings.TrimSpace(operation.Error.Status)
-		message := firstNonEmpty(operation.Error.Message, "Google Vertex video generation failed.")
-		if operation.Error.Code == 1 {
-			code = "job_cancelled"
-		}
-		return &modality.VideoStatus{
-			JobID:  jobID,
-			Status: "failed",
-			Error: &modality.VideoError{
-				Type:    "provider_error",
-				Code:    firstNonEmpty(strings.ToLower(code), "video_generation_failed"),
-				Message: message,
-			},
-		}, nil
-	}
-
-	result := &modality.VideoResult{
-		ContentType: "video/mp4",
-	}
-	if operation.Response != nil && len(operation.Response.Videos) > 0 {
-		video := operation.Response.Videos[0]
-		if strings.TrimSpace(video.MimeType) != "" {
-			result.ContentType = video.MimeType
-		}
-		if strings.TrimSpace(video.GCSURI) != "" {
-			result.VideoURL = video.GCSURI
-		}
-	}
-	return &modality.VideoStatus{
-		JobID:  jobID,
-		Status: "completed",
-		Result: result,
-	}, nil
+	return fetched.status(), nil
 }
 
-func (a *VideoAdapter) Cancel(ctx context.Context, jobID string) error {
-	resp, err := a.client.do(ctx, http.MethodPost, "/v1/"+jobID+":cancel", map[string]any{}, "application/json")
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = resp.Body.Close()
-	}()
-
-	if resp.StatusCode == http.StatusNotFound {
-		return apierror.NewError(http.StatusNotFound, "invalid_request_error", "job_not_found", "id", "Video job was not found.")
-	}
-	if resp.StatusCode == http.StatusConflict {
-		return apierror.NewError(http.StatusConflict, "invalid_request_error", "job_immutable", "id", "Completed or failed video jobs cannot be cancelled.")
-	}
-	if resp.StatusCode >= http.StatusBadRequest {
-		return a.client.apiError(resp)
-	}
-	return nil
+// Cancel always fails. The API documents no way to cancel an operation of a
+// model that Google publishes.
+func (a *VideoAdapter) Cancel(context.Context, string) error {
+	return apierror.NewError(http.StatusConflict, "conflict_error", "job_not_cancelable", "id", "This video job cannot be cancelled.")
 }
 
-func (a *VideoAdapter) Download(ctx context.Context, jobID string, status *modality.VideoStatus) (*modality.VideoAsset, error) {
-	operation, err := a.fetchOperation(ctx, jobID)
+func (a *VideoAdapter) Download(ctx context.Context, jobID string, _ *modality.VideoStatus) (*modality.VideoAsset, error) {
+	// A video can only be delivered after all of it has been validated.
+	video, err := tempfile.New()
 	if err != nil {
 		return nil, err
 	}
-	if operation.Response == nil || len(operation.Response.Videos) == 0 {
-		return nil, apierror.NewError(http.StatusBadGateway, "provider_error", "provider_invalid_response", "", "Google Vertex returned no generated video.")
-	}
-	video := operation.Response.Videos[0]
-	if strings.TrimSpace(video.BytesBase64Encoded) == "" {
-		return nil, apierror.NewError(http.StatusBadGateway, "provider_error", "provider_invalid_response", "", "Google Vertex did not return inline video bytes.")
-	}
-	data, err := base64.StdEncoding.DecodeString(video.BytesBase64Encoded)
+	asset, err := a.downloadTo(ctx, video, jobID)
 	if err != nil {
-		return nil, apierror.NewError(http.StatusBadGateway, "provider_error", "provider_invalid_response", "", "Google Vertex returned invalid video bytes.")
-	}
-	contentType := strings.TrimSpace(video.MimeType)
-	if contentType == "" && status != nil && status.Result != nil {
-		contentType = strings.TrimSpace(status.Result.ContentType)
-	}
-	if contentType == "" {
-		contentType = "video/mp4"
-	}
-	return &modality.VideoAsset{Data: data, ContentType: contentType}, nil
-}
-
-func (a *VideoAdapter) fetchOperation(ctx context.Context, jobID string) (*vertexOperation, error) {
-	var operation vertexOperation
-	path := "/v1/" + a.client.endpoint(providerModelName(a.model, a.model)) + ":fetchPredictOperation"
-	body := map[string]string{"operationName": jobID}
-	if err := a.client.JSON(ctx, http.MethodPost, path, body, &operation); err != nil {
-		var apiErr *apierror.APIError
-		if strings.Contains(strings.ToLower(err.Error()), "not found") && strings.Contains(strings.ToLower(err.Error()), "operation") {
-			return nil, apierror.NewError(http.StatusNotFound, "invalid_request_error", "job_not_found", "id", "Video job was not found.")
-		}
-		if errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound {
-			return nil, apierror.NewError(http.StatusNotFound, "invalid_request_error", "job_not_found", "id", "Video job was not found.")
-		}
+		_ = video.Close()
 		return nil, err
 	}
-	return &operation, nil
+	return asset, nil
 }
 
-func vertexImageFromReference(ctx context.Context, client *Client, value string) (*vertexImageData, error) {
-	value = strings.TrimSpace(value)
-	if value == "" {
+func (a *VideoAdapter) downloadTo(ctx context.Context, video *tempfile.File, jobID string) (*modality.VideoAsset, error) {
+	buffered := bufio.NewWriterSize(video, 256<<10)
+	fetched, err := a.fetchOperation(ctx, jobID, buffered)
+	if err != nil {
+		return nil, err
+	}
+	if err := buffered.Flush(); err != nil {
+		return nil, err
+	}
+	if video.Size() == 0 {
+		return nil, apierror.InvalidResponse("Google Vertex returned no video for the job.")
+	}
+	body := struct {
+		io.Reader
+		io.Closer
+	}{io.NewSectionReader(video, 0, video.Size()), video}
+	return &modality.VideoAsset{Body: body, ContentLength: video.Size(), ContentType: fetched.mediaType()}, nil
+}
+
+// loadImage accepts an HTTP URL, a data URI, and bare base64. It returns nil when the
+// request has no such image.
+func loadImage(ctx context.Context, images *remotemedia.Images, reference, field string) (*image, error) {
+	reference = strings.TrimSpace(reference)
+	if reference == "" {
 		return nil, nil
 	}
-	if strings.HasPrefix(value, "gs://") {
-		return &vertexImageData{
-			MimeType: "image/png",
-			GCSURI:   value,
-		}, nil
+	if remotemedia.Scheme(reference) == "" {
+		reference = "data:;base64," + reference
 	}
-	if strings.HasPrefix(value, "data:") {
-		mimeType, data, err := decodeDataURI(value)
-		if err != nil {
-			return nil, apierror.NewError(http.StatusBadRequest, "invalid_request_error", "invalid_first_frame", "first_frame", "Image data URI is invalid.")
-		}
-		return &vertexImageData{
-			MimeType:           mimeType,
-			BytesBase64Encoded: data,
-		}, nil
+	mediaType, content, err := images.Load(ctx, reference, field)
+	if err != nil {
+		return nil, err
 	}
-	if strings.HasPrefix(value, "http://") || strings.HasPrefix(value, "https://") {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, value, nil)
-		if err != nil {
-			return nil, fmt.Errorf("build google vertex image request: %w", err)
-		}
-		resp, err := client.httpClient.Do(req)
-		if err != nil {
-			return nil, apierror.NewError(http.StatusBadGateway, "provider_error", "provider_transport_error", "", "Failed to fetch the input image.")
-		}
-		defer func() {
-			_ = resp.Body.Close()
-		}()
-		if resp.StatusCode >= http.StatusBadRequest {
-			return nil, apierror.NewError(http.StatusBadRequest, "invalid_request_error", "invalid_first_frame", "first_frame", "Input image URL could not be fetched.")
-		}
-		payload, err := io.ReadAll(resp.Body)
-		if err != nil {
-			return nil, apierror.NewError(http.StatusBadGateway, "provider_error", "provider_invalid_response", "", "Failed to read the input image.")
-		}
-		mimeType := strings.TrimSpace(resp.Header.Get("Content-Type"))
-		if mimeType == "" {
-			mimeType = http.DetectContentType(payload)
-		}
-		return &vertexImageData{
-			MimeType:           mimeType,
-			BytesBase64Encoded: base64.StdEncoding.EncodeToString(payload),
-		}, nil
+	if mediaType != "image/png" && mediaType != "image/jpeg" {
+		return nil, apierror.InvalidRequest("unsupported_image_format", field, "Google Vertex accepts PNG and JPEG images.")
 	}
-	return &vertexImageData{
-		MimeType:           "image/png",
-		BytesBase64Encoded: value,
-	}, nil
-}
-
-func decodeDataURI(value string) (string, string, error) {
-	parts := strings.SplitN(value, ",", 2)
-	if len(parts) != 2 {
-		return "", "", fmt.Errorf("invalid data uri")
-	}
-	meta := strings.TrimPrefix(parts[0], "data:")
-	mimeType := "application/octet-stream"
-	if idx := strings.Index(meta, ";"); idx >= 0 {
-		mimeType = meta[:idx]
-	} else if meta != "" {
-		mimeType = meta
-	}
-	return mimeType, parts[1], nil
-}
-
-func providerModelName(requestModel string, fallbackModel string) string {
-	canonicalize := func(model string) string {
-		model = strings.TrimSpace(model)
-		if model == "" {
-			return ""
-		}
-		if strings.HasPrefix(model, "veo-") && !strings.Contains(model, "@") {
-			return model + "@default"
-		}
-		return model
-	}
-	if requestModel == "" {
-		return canonicalize(strings.TrimPrefix(fallbackModel[strings.Index(fallbackModel, "/")+1:], "/"))
-	}
-	if idx := strings.IndexByte(requestModel, '/'); idx >= 0 {
-		return canonicalize(requestModel[idx+1:])
-	}
-	if fallbackModel != "" {
-		if idx := strings.IndexByte(fallbackModel, '/'); idx >= 0 {
-			return canonicalize(fallbackModel[idx+1:])
-		}
-	}
-	return canonicalize(requestModel)
+	return &image{MediaType: mediaType, Content: content}, nil
 }

@@ -1,11 +1,4 @@
-// Command stream is a runnable example: a streaming chat completion through a
-// Polaris gateway, printing tokens as they arrive over SSE.
-//
-//	POLARIS_BASE_URL   gateway URL (default http://localhost:8080)
-//	POLARIS_API_KEY    API key for the gateway
-//	POLARIS_MODEL      model as "provider/model" (default openai/gpt-4o)
-//
-//	go run ./examples/go/stream
+// Command stream asks a model and prints the answer while it arrives. See examples/README.md.
 package main
 
 import (
@@ -31,31 +24,58 @@ func run() error {
 		return fmt.Errorf("new client: %w", err)
 	}
 
-	stream, err := c.StreamChatCompletion(context.Background(), &client.ChatCompletionRequest{
-		Model:    getenv("POLARIS_MODEL", "openai/gpt-4o"),
-		Messages: []client.ChatMessage{{Role: "user", Content: client.NewTextContent("Count to five, one number per line.")}},
-		Stream:   true,
+	text := "Count to five, one number per line."
+	stream, err := c.StreamInteraction(context.Background(), &client.InteractionRequest{
+		ProtocolVersion: client.CanonicalProtocolVersion,
+		Model:           getenv("POLARIS_MODEL", "default-chat"),
+		Input: []client.InteractionItem{{
+			ID:   "message_1",
+			Type: client.InteractionItemTypeMessage,
+			Message: &client.InteractionMessage{
+				Role: client.InteractionRoleUser,
+				Content: []client.InteractionContentPart{{
+					Type: client.InteractionContentTypeInputText,
+					Text: &text,
+				}},
+			},
+		}},
+		Output: client.OutputSpec{
+			Modalities: []client.OutputModality{client.OutputModalityText},
+			Text:       &client.TextOutputSpec{Format: client.TextFormatText},
+		},
+		Execution: client.ExecutionPolicy{Loss: client.LossPolicy{Mode: client.LossPolicyError}},
 	})
 	if err != nil {
-		return fmt.Errorf("stream: %w", err)
+		return fmt.Errorf("stream interaction: %w", err)
 	}
 	defer func() { _ = stream.Close() }()
 
 	for stream.Next() {
-		for _, choice := range stream.Chunk().Choices {
-			fmt.Print(choice.Delta.Content)
+		event := stream.Event()
+		switch event.Type {
+		case client.InteractionEventTextDelta:
+			if event.Delta != nil {
+				fmt.Print(*event.Delta)
+			}
+		case client.InteractionEventError:
+			if event.Error != nil {
+				fmt.Fprintf(os.Stderr, "\n%s: %s\n", event.Error.Code, event.Error.Message)
+			}
 		}
 	}
 	if err := stream.Err(); err != nil {
-		return fmt.Errorf("stream error: %w", err)
+		return fmt.Errorf("stream interaction: %w", err)
+	}
+	if _, ok := stream.Result(); !ok {
+		return fmt.Errorf("stream ended without a terminal interaction")
 	}
 	fmt.Println()
 	return nil
 }
 
 func getenv(key, fallback string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
+	if value := os.Getenv(key); value != "" {
+		return value
 	}
 	return fallback
 }

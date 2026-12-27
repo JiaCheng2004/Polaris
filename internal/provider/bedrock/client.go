@@ -1,165 +1,69 @@
+// Package bedrock adapts the Amazon Bedrock Runtime API: Converse for chat and
+// InvokeModel for Titan embeddings.
 package bedrock
 
 import (
-	"context"
 	"encoding/json"
-	"fmt"
-	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
 	"github.com/JiaCheng2004/Polaris/internal/apierror"
 	"github.com/JiaCheng2004/Polaris/internal/config"
-	awsauth "github.com/JiaCheng2004/Polaris/internal/provider/common/auth"
+	"github.com/JiaCheng2004/Polaris/internal/provider/common/aws"
+	"github.com/JiaCheng2004/Polaris/internal/provider/core"
 	"github.com/JiaCheng2004/Polaris/internal/transport"
 )
 
-const bedrockService = "bedrock"
+const providerName = "Amazon Bedrock"
 
+// Client is the Bedrock Runtime transport.
 type Client struct {
-	core         *transport.Client
-	baseURL      string
-	region       string
-	httpClient   *http.Client
-	maxAttempts  int
-	initialDelay time.Duration
+	*transport.Client
 }
 
 func NewClient(cfg config.ProviderConfig) *Client {
-	region := strings.TrimSpace(cfg.Location)
-	baseURL := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
-	if baseURL == "" {
-		baseURL = fmt.Sprintf("https://bedrock-runtime.%s.amazonaws.com", region)
+	signer := aws.Signer{
+		Service:         "bedrock",
+		Region:          strings.TrimSpace(cfg.Location),
+		AccessKeyID:     strings.TrimSpace(cfg.AccessKeyID),
+		SecretAccessKey: strings.TrimSpace(cfg.AccessKeySecret),
+		SessionToken:    strings.TrimSpace(cfg.SessionToken),
 	}
-
-	timeout := cfg.Timeout
-	if timeout <= 0 {
-		timeout = time.Minute
-	}
-	maxAttempts := cfg.Retry.MaxAttempts
-	if maxAttempts <= 0 {
-		maxAttempts = 1
-	}
-	initialDelay := cfg.Retry.InitialDelay
-	if initialDelay <= 0 {
-		initialDelay = 200 * time.Millisecond
-	}
-
-	accessKeyID := strings.TrimSpace(cfg.AccessKeyID)
-	accessKeySecret := strings.TrimSpace(cfg.AccessKeySecret)
-	sessionToken := strings.TrimSpace(cfg.SessionToken)
-
-	core := transport.New(transport.Options{
-		BaseURL:      baseURL,
-		ProviderName: "Amazon Bedrock",
+	return &Client{transport.New(transport.Options{
+		BaseURL:      core.FirstNonEmpty(cfg.BaseURL, "https://bedrock-runtime."+signer.Region+".amazonaws.com"),
+		ProviderName: providerName,
 		ProviderSlug: "bedrock",
-		// SigV4 is re-signed per attempt with a fresh timestamp; the AuthFunc
-		// receives the exact request body to hash. It runs after Content-Type
-		// and Accept are set so those signed headers are covered.
+		// Every attempt is signed afresh. Auth runs after Content-Type and Accept
+		// are set, so the signature covers them.
 		Auth: func(req *http.Request, body []byte) error {
-			if err := awsauth.SignAWSRequest(req, body, bedrockService, region, accessKeyID, accessKeySecret, sessionToken, time.Now()); err != nil {
-				return fmt.Errorf("sign amazon bedrock request: %w", err)
-			}
+			signer.Sign(req, body, time.Now())
 			return nil
 		},
-		Timeout: timeout,
-		Retry: transport.RetryPolicy{
-			MaxAttempts:       maxAttempts,
-			InitialDelay:      initialDelay,
-			RespectRetryAfter: true,
-		},
-	})
-
-	return &Client{
-		core:         core,
-		baseURL:      baseURL,
-		region:       region,
-		httpClient:   core.HTTPClient(),
-		maxAttempts:  maxAttempts,
-		initialDelay: initialDelay,
-	}
+		Timeout:         cfg.Timeout,
+		Retry:           transport.RetryPolicy{MaxAttempts: cfg.Retry.MaxAttempts, InitialDelay: cfg.Retry.InitialDelay},
+		ErrorTranslator: translateError,
+	})}
 }
 
-func (c *Client) JSON(ctx context.Context, path string, body any, out any) error {
-	resp, err := c.do(ctx, path, body, "application/json")
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = resp.Body.Close()
-	}()
-
-	if resp.StatusCode >= http.StatusBadRequest {
-		return c.apiError(resp)
-	}
-	if out == nil || resp.StatusCode == http.StatusNoContent {
-		_, _ = io.Copy(io.Discard, resp.Body)
-		return nil
-	}
-	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
-		return apierror.NewError(http.StatusBadGateway, "provider_error", "provider_invalid_response", "", "Amazon Bedrock returned an invalid JSON response.")
-	}
-	return nil
+func modelPath(requestModel, adapterModel, action string) string {
+	return "/model/" + url.PathEscape(core.ProviderModelName(requestModel, adapterModel)) + "/" + action
 }
 
-func (c *Client) Stream(ctx context.Context, path string, body any) (*http.Response, error) {
-	resp, err := c.do(ctx, path, body, "application/vnd.amazon.eventstream")
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode >= http.StatusBadRequest {
-		defer func() {
-			_ = resp.Body.Close()
-		}()
-		return nil, c.apiError(resp)
-	}
-	return resp, nil
-}
-
-func (c *Client) do(ctx context.Context, path string, body any, accept string) (*http.Response, error) {
-	payload, err := json.Marshal(body)
-	if err != nil {
-		return nil, fmt.Errorf("marshal amazon bedrock request: %w", err)
-	}
-	return c.core.Do(ctx, transport.Request{
-		Method:      http.MethodPost,
-		Path:        path,
-		Body:        payload,
-		ContentType: "application/json",
-		Accept:      accept,
-	})
-}
-
-func (c *Client) apiError(resp *http.Response) error {
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 128*1024))
-
-	type bedrockErrorEnvelope struct {
+func translateError(name string, status int, header http.Header, body []byte) *apierror.APIError {
+	var parsed struct {
 		Message string `json:"message"`
 		Type    string `json:"__type"`
 		Code    string `json:"code"`
 	}
-
-	var parsed bedrockErrorEnvelope
 	_ = json.Unmarshal(body, &parsed)
 
-	message := strings.TrimSpace(parsed.Message)
-	if message == "" {
-		message = strings.TrimSpace(string(body))
-	}
-	if message == "" {
-		message = "Amazon Bedrock returned an error."
-	}
-
-	code := strings.TrimSpace(parsed.Code)
-	if code == "" {
-		code = strings.TrimSpace(parsed.Type)
-	}
-
-	return apierror.ProviderAPIError("Amazon Bedrock", resp.StatusCode, apierror.ProviderErrorDetails{
-		Message: message,
+	// The header holds "ThrottlingException:http://internal.amazon.com/coral/...".
+	kind, _, _ := strings.Cut(header.Get("X-Amzn-Errortype"), ":")
+	return apierror.ProviderAPIError(name, status, apierror.ProviderErrorDetails{
+		Message: parsed.Message,
 		Body:    string(body),
-		Code:    code,
-		Type:    parsed.Type,
+		Code:    core.FirstNonEmpty(parsed.Code, parsed.Type, kind),
 	})
 }

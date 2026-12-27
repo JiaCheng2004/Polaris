@@ -1,14 +1,16 @@
-version: 2
+version: 3
 
 providers:
   openrouter:
+    deployment_id: openrouter-default
     credentials:
       api_key: ${OPENROUTER_API_KEY}
     transport:
       base_url: https://openrouter.ai/api/v1
-      timeout: 60s
+      timeout: 120s
     models:
-      use: [openai/gpt-5.4-mini]
-      overrides:
-        openai/gpt-5.4-mini:
-          context_window: 128000
+      use:
+        - openai/gpt-6.2-sol
+        - openai/gpt-6-luna
+        - anthropic/claude-opus-5.6
+        - anthropic/claude-sonnet-5.6

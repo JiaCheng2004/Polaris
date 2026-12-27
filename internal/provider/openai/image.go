@@ -3,17 +3,17 @@ package openai
 import (
 	"bytes"
 	"context"
-	"encoding/json"
-	"fmt"
-	"io"
-	"mime/multipart"
+	"encoding/base64"
 	"net/http"
-	"net/textproto"
+	"strconv"
 	"strings"
 	"time"
 
-	"github.com/JiaCheng2004/Polaris/internal/apierror"
 	"github.com/JiaCheng2004/Polaris/internal/modality"
+	"github.com/JiaCheng2004/Polaris/internal/provider/common/multipartstream"
+	"github.com/JiaCheng2004/Polaris/internal/provider/common/openaicompat"
+	"github.com/JiaCheng2004/Polaris/internal/provider/core"
+	"github.com/JiaCheng2004/Polaris/internal/transport"
 )
 
 type ImageAdapter struct {
@@ -22,13 +22,10 @@ type ImageAdapter struct {
 }
 
 func NewImageAdapter(client *Client, model string) *ImageAdapter {
-	return &ImageAdapter{
-		client: client,
-		model:  model,
-	}
+	return &ImageAdapter{client: client, model: model}
 }
 
-type imageGenerateRequest struct {
+type imageRequest struct {
 	Model          string `json:"model"`
 	Prompt         string `json:"prompt"`
 	N              int    `json:"n,omitempty"`
@@ -38,180 +35,135 @@ type imageGenerateRequest struct {
 	ResponseFormat string `json:"response_format,omitempty"`
 }
 
-type openAIImageResponse struct {
-	Created int64             `json:"created"`
-	Data    []openAIImageData `json:"data"`
-}
-
-type openAIImageData struct {
-	URL           string `json:"url,omitempty"`
-	B64JSON       string `json:"b64_json,omitempty"`
-	RevisedPrompt string `json:"revised_prompt,omitempty"`
+type imageResponse struct {
+	Created int64 `json:"created"`
+	Data    []struct {
+		URL           string `json:"url"`
+		B64JSON       string `json:"b64_json"`
+		RevisedPrompt string `json:"revised_prompt"`
+	} `json:"data"`
+	Usage *struct {
+		Input        int `json:"input_tokens"`
+		InputDetails struct {
+			Images int `json:"image_tokens"`
+		} `json:"input_tokens_details"`
+		Output        int `json:"output_tokens"`
+		OutputDetails struct {
+			Text int `json:"text_tokens"`
+		} `json:"output_tokens_details"`
+		Total int `json:"total_tokens"`
+	} `json:"usage"`
+	Error *openaicompat.WireError `json:"error"`
 }
 
 func (a *ImageAdapter) Generate(ctx context.Context, req *modality.ImageRequest) (*modality.ImageResponse, error) {
-	providerModel := providerModelName(req.Model, a.model)
-	payload := imageGenerateRequest{
-		Model:   providerModel,
-		Prompt:  req.Prompt,
-		N:       req.N,
-		Size:    req.Size,
-		Quality: req.Quality,
-		Style:   req.Style,
-	}
-	if shouldSendOpenAIImageResponseFormat(providerModel) {
-		payload.ResponseFormat = req.ResponseFormat
-	}
-
-	var response openAIImageResponse
-	if err := a.client.JSON(ctx, "/images/generations", payload, &response); err != nil {
+	model := core.ProviderModelName(req.Model, a.model)
+	var response imageResponse
+	var images *modality.ImageResponse
+	if err := a.client.JSONValidate(ctx, http.MethodPost, "/images/generations", imageRequest{
+		Model:          model,
+		Prompt:         req.Prompt,
+		N:              req.N,
+		Size:           req.Size,
+		Quality:        req.Quality,
+		Style:          req.Style,
+		ResponseFormat: imageResponseFormat(model, req.ResponseFormat),
+	}, &response, func() (err error) {
+		images, err = response.canonical(req.ResponseFormat)
+		return err
+	}, transport.WithLongBody(), transport.WithRetryable()); err != nil {
 		return nil, err
 	}
-	return translateOpenAIImageResponse(&response, req.ResponseFormat)
+	return images, nil
 }
 
 func (a *ImageAdapter) Edit(ctx context.Context, req *modality.ImageEditRequest) (*modality.ImageResponse, error) {
-	var body bytes.Buffer
-	writer := multipart.NewWriter(&body)
-	providerModel := providerModelName(req.Model, a.model)
-
-	writeField := func(name, value string) error {
-		if strings.TrimSpace(value) == "" {
-			return nil
-		}
-		return writer.WriteField(name, value)
-	}
-
-	if err := writeField("model", providerModel); err != nil {
-		return nil, fmt.Errorf("write image edit model: %w", err)
-	}
-	if err := writeField("prompt", req.Prompt); err != nil {
-		return nil, fmt.Errorf("write image edit prompt: %w", err)
+	model := core.ProviderModelName(req.Model, a.model)
+	fields := []multipartstream.Field{
+		{Name: "model", Value: model},
+		{Name: "prompt", Value: req.Prompt},
+		{Name: "size", Value: req.Size},
+		{Name: "response_format", Value: imageResponseFormat(model, req.ResponseFormat)},
 	}
 	if req.N > 0 {
-		if err := writeField("n", fmt.Sprintf("%d", req.N)); err != nil {
-			return nil, fmt.Errorf("write image edit n: %w", err)
-		}
+		fields = append(fields, multipartstream.Field{Name: "n", Value: strconv.Itoa(req.N)})
 	}
-	if err := writeField("size", req.Size); err != nil {
-		return nil, fmt.Errorf("write image edit size: %w", err)
-	}
-	if shouldSendOpenAIImageResponseFormat(providerModel) {
-		if err := writeField("response_format", req.ResponseFormat); err != nil {
-			return nil, fmt.Errorf("write image edit response_format: %w", err)
-		}
-	}
-	if err := writeFile(writer, "image", req.ImageFilename, req.ImageType, req.Image); err != nil {
-		return nil, err
+	// OpenAI looks at the extension of a file's name.
+	files := []multipartstream.File{
+		{FieldName: "image", Filename: "image." + strings.TrimPrefix(req.ImageType, "image/"), MediaType: req.ImageType, Body: bytes.NewReader(req.Image)},
 	}
 	if len(req.Mask) > 0 {
-		if err := writeFile(writer, "mask", req.MaskFilename, req.MaskType, req.Mask); err != nil {
-			return nil, err
-		}
+		files = append(files, multipartstream.File{FieldName: "mask", Filename: "mask.png", MediaType: "image/png", Body: bytes.NewReader(req.Mask)})
 	}
-	if err := writer.Close(); err != nil {
-		return nil, fmt.Errorf("close multipart writer: %w", err)
-	}
-
-	resp, err := a.multipart(ctx, "/images/edits", body.Bytes(), writer.FormDataContentType())
+	body, contentType, err := multipartstream.Buffer(fields, files...)
 	if err != nil {
 		return nil, err
 	}
-	defer func() {
-		_ = resp.Body.Close()
-	}()
 
-	var response openAIImageResponse
-	if err := json.NewDecoder(resp.Body).Decode(&response); err != nil {
-		return nil, apierror.NewError(http.StatusBadGateway, "provider_error", "provider_invalid_response", "", "OpenAI returned an invalid JSON response.")
+	var response imageResponse
+	var images *modality.ImageResponse
+	if err := a.client.DoJSON(ctx, transport.Request{
+		Method:      http.MethodPost,
+		Path:        "/images/edits",
+		Body:        body,
+		ContentType: contentType,
+		Streaming:   true,
+		Retryable:   true,
+	}, &response, func() (err error) {
+		images, err = response.canonical(req.ResponseFormat)
+		return err
+	}); err != nil {
+		return nil, err
 	}
-	return translateOpenAIImageResponse(&response, req.ResponseFormat)
+	return images, nil
 }
 
-func (a *ImageAdapter) multipart(ctx context.Context, path string, payload []byte, contentType string) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.client.BaseURL()+path, bytes.NewReader(payload))
-	if err != nil {
-		return nil, fmt.Errorf("build openai multipart request: %w", err)
+// imageResponseFormat returns nothing for the GPT Image models, which always
+// return the image inline and refuse the parameter.
+func imageResponseFormat(model, requested string) string {
+	if strings.HasPrefix(model, "gpt-image-") {
+		return ""
 	}
-	req.Header.Set("Authorization", "Bearer "+a.client.APIKey())
-	req.Header.Set("Content-Type", contentType)
-	req.Header.Set("Accept", "application/json")
-
-	resp, err := a.client.HTTPClient().Do(req)
-	if err != nil {
-		return nil, translateTransportError(err, "OpenAI")
-	}
-	if resp.StatusCode >= http.StatusBadRequest {
-		defer func() {
-			_ = resp.Body.Close()
-		}()
-		return nil, a.client.APIError(resp)
-	}
-	return resp, nil
+	return requested
 }
 
-func writeFile(writer *multipart.Writer, fieldName string, filename string, contentType string, data []byte) error {
-	header := make(textproto.MIMEHeader)
-	header.Set("Content-Disposition", fmt.Sprintf(`form-data; name="%s"; filename="%s"`, fieldName, filename))
-	if strings.TrimSpace(contentType) != "" {
-		header.Set("Content-Type", contentType)
+func (r *imageResponse) canonical(requestedFormat string) (*modality.ImageResponse, error) {
+	if r.Error != nil {
+		return nil, r.Error.Reported("OpenAI")
 	}
-	part, err := writer.CreatePart(header)
-	if err != nil {
-		return fmt.Errorf("create multipart part %s: %w", fieldName, err)
+	if len(r.Data) == 0 {
+		return nil, invalidResponse("returned an image response without images.")
 	}
-	if _, err := io.Copy(part, bytes.NewReader(data)); err != nil {
-		return fmt.Errorf("write multipart part %s: %w", fieldName, err)
+	response := &modality.ImageResponse{Created: r.Created, Data: make([]modality.ImageResultData, 0, len(r.Data))}
+	if response.Created == 0 {
+		response.Created = time.Now().Unix()
 	}
-	return nil
-}
-
-func shouldSendOpenAIImageResponseFormat(model string) bool {
-	return !strings.HasPrefix(strings.TrimSpace(model), "gpt-image-")
-}
-
-func translateOpenAIImageResponse(response *openAIImageResponse, requestedFormat string) (*modality.ImageResponse, error) {
-	if response == nil {
-		return nil, apierror.NewError(http.StatusBadGateway, "provider_error", "provider_invalid_response", "", "OpenAI returned an image response without image data.")
-	}
-
-	created := response.Created
-	if created == 0 {
-		created = time.Now().Unix()
-	}
-
-	items := make([]modality.ImageResultData, 0, len(response.Data))
-	for _, data := range response.Data {
-		item := modality.ImageResultData{RevisedPrompt: data.RevisedPrompt}
-		switch requestedFormat {
-		case "b64_json":
-			if strings.TrimSpace(data.B64JSON) == "" {
-				return nil, apierror.NewError(http.StatusBadGateway, "provider_error", "provider_invalid_response", "", "OpenAI returned an image response without inline image data.")
-			}
-			item.B64JSON = data.B64JSON
-		default:
-			if strings.TrimSpace(data.URL) != "" {
-				item.URL = data.URL
-			} else if strings.TrimSpace(data.B64JSON) != "" {
-				item.URL = openAIImageDataURI("image/png", data.B64JSON)
-			} else {
-				return nil, apierror.NewError(http.StatusBadGateway, "provider_error", "provider_invalid_response", "", "OpenAI returned an image response without image data.")
+	for _, image := range r.Data {
+		inline := image.B64JSON != ""
+		if inline {
+			if _, err := base64.StdEncoding.DecodeString(image.B64JSON); err != nil {
+				return nil, invalidResponse("returned invalid inline image data.")
 			}
 		}
-		items = append(items, item)
+		result := modality.ImageResultData{RevisedPrompt: image.RevisedPrompt}
+		switch {
+		case requestedFormat == "b64_json" && inline:
+			result.B64JSON = image.B64JSON
+		case requestedFormat != "b64_json" && image.URL != "":
+			result.URL = image.URL
+		case requestedFormat != "b64_json" && inline:
+			result.URL = "data:image/png;base64," + image.B64JSON
+		default:
+			return nil, invalidResponse("returned an image response without the requested image data.")
+		}
+		response.Data = append(response.Data, result)
 	}
-	if len(items) == 0 {
-		return nil, apierror.NewError(http.StatusBadGateway, "provider_error", "provider_invalid_response", "", "OpenAI returned an image response without image data.")
+	if usage := r.Usage; usage != nil {
+		if min(usage.Input, usage.InputDetails.Images, usage.Output, usage.OutputDetails.Text, usage.Total) < 0 {
+			return nil, invalidResponse("returned negative usage counters.")
+		}
+		response.Usage = modality.NewImageUsage(usage.Input, usage.InputDetails.Images,
+			usage.Output, usage.Output-min(usage.OutputDetails.Text, usage.Output), usage.Total)
 	}
-	return &modality.ImageResponse{
-		Created: created,
-		Data:    items,
-	}, nil
-}
-
-func openAIImageDataURI(mimeType string, data string) string {
-	if strings.TrimSpace(mimeType) == "" {
-		mimeType = "image/png"
-	}
-	return fmt.Sprintf("data:%s;base64,%s", mimeType, data)
+	return response, nil
 }

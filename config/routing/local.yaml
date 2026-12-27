@@ -1,21 +1,22 @@
-version: 2
+version: 3
 
 routing:
   fallbacks:
-    - from: anthropic/claude-sonnet-4-6
-      to: [openai/gpt-4o]
-      on: [rate_limit, timeout, server_error]
-    - from: openai/gpt-4o
-      to: [anthropic/claude-sonnet-4-6]
-      on: [rate_limit, timeout, server_error]
+    - from: openai/gpt-6.2-sol
+      to: [anthropic/claude-sonnet-5-6]
+    - from: openai/gpt-6-luna
+      to: [anthropic/claude-haiku-5-5]
+    - from: anthropic/claude-opus-5-6
+      to: [openai/gpt-6.2-sol]
+    - from: anthropic/claude-sonnet-5-6
+      to: [openai/gpt-6.2-sol]
+    - from: anthropic/claude-haiku-5-5
+      to: [openai/gpt-6-luna]
   aliases:
-    default-chat: openai/gpt-4o
-    openai-frontier-chat: openai/gpt-5.5
-    openai-image-latest: openai/gpt-image-2
-    premium-chat: anthropic/claude-opus-4-6
-    # Experimental/opt-in: keep out of default production routes until final-answer behavior is validated.
-  selectors:
-    tooling-chat:
-      modality: chat
-      capabilities: [streaming, function_calling]
-      providers: [openai, anthropic]
+    default-chat: openai/gpt-6.2-sol
+    fast-chat: openai/gpt-6-luna
+    premium-chat: anthropic/claude-opus-5-6
+    default-image: openai/gpt-image-2.6-flare
+    default-embed: openai/text-embedding-3-small
+    default-transcription: openai/gpt-transcribe
+    default-realtime: openai/gpt-realtime-2.1

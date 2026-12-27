@@ -2,9 +2,9 @@ package transport
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"math/rand/v2"
-	"net"
 	"net/http"
 	"strconv"
 	"time"
@@ -12,17 +12,12 @@ import (
 
 const defaultMaxBackoff = 5 * time.Second
 
-// RetryPolicy governs the transport's per-request retry loop. MaxAttempts is
-// taken from each provider's configuration exactly as before (1 == no retry),
-// so migrating a provider onto the transport never changes how many times it
-// retries. The behavior improvements over the old per-provider loops are:
-// full-jitter backoff, honoring Retry-After, and never returning a drained
-// response when a backoff sleep is interrupted.
+// RetryPolicy governs how often one request is repeated against the same
+// provider. The zero value means one attempt.
 type RetryPolicy struct {
-	MaxAttempts       int
-	InitialDelay      time.Duration
-	MaxDelay          time.Duration
-	RespectRetryAfter bool
+	MaxAttempts  int
+	InitialDelay time.Duration
+	MaxDelay     time.Duration
 }
 
 func (p RetryPolicy) attempts() int {
@@ -46,44 +41,65 @@ func (p RetryPolicy) maxDelay() time.Duration {
 	return p.MaxDelay
 }
 
-// backoff returns a full-jitter exponential backoff delay for the given attempt
-// (1-indexed): a random value in [0, min(maxDelay, initial<<(attempt-1))].
-// Jitter decorrelates concurrent retriers so a recovering upstream is not hit
-// by a synchronized thundering herd.
+// backoff returns a random pause after the attempt with this number, which counts
+// from one. The jitter keeps callers apart that failed together, so that they do
+// not overload a provider together that is recovering.
 func (p RetryPolicy) backoff(attempt int) time.Duration {
-	initial := p.initialDelay()
-	limit := p.maxDelay()
-	ceil := initial
-	for i := 1; i < attempt; i++ {
-		ceil *= 2
-		if ceil >= limit {
-			ceil = limit
-			break
+	return rand.N(p.longestDelay(attempt)) //nolint:gosec // a waiting time is no secret
+}
+
+// longestDelay doubles with every attempt, up to the maximum delay.
+func (p RetryPolicy) longestDelay(attempt int) time.Duration {
+	longest, limit := p.initialDelay(), p.maxDelay()
+	for range attempt - 1 {
+		if longest > limit/2 {
+			return limit
 		}
+		longest *= 2
 	}
-	if ceil <= 0 {
-		return 0
+	return min(longest, limit)
+}
+
+// next decides whether to repeat an attempt that ended with resp or err, and how
+// long to wait before.
+func (p RetryPolicy) next(attempt int, idempotent bool, resp *http.Response, err error) (delay time.Duration, again bool) {
+	if attempt >= p.attempts() {
+		return 0, false
 	}
-	return time.Duration(rand.Int64N(int64(ceil) + 1))
+	delay = p.backoff(attempt)
+	if err != nil {
+		return delay, repeatable(err, idempotent)
+	}
+	if !retryableStatus(resp.StatusCode) {
+		return 0, false
+	}
+	// The backoff also spreads the callers that were given the same time. When
+	// the provider asks for more than this request can wait, repeating it sooner
+	// would only be refused again.
+	hint, _ := parseRetryAfter(resp.Header.Get("Retry-After"), time.Now())
+	return min(hint, 2*p.maxDelay()) + delay, hint <= 2*p.maxDelay()
 }
 
 func retryableStatus(status int) bool {
 	return status == http.StatusTooManyRequests || status >= http.StatusInternalServerError
 }
 
-func retryableTransportError(err error) bool {
-	if err == nil {
+// repeatable reports whether sending a request again after err is safe and can
+// help. A generation whose connection broke may have run and been billed, so it
+// is repeated only if it was never sent.
+func repeatable(err error, idempotent bool) bool {
+	var (
+		certificate *tls.CertificateVerificationError
+		notTLS      tls.RecordHeaderError
+	)
+	if isNotDispatched(err) || IsUnsafeURL(err) || errors.As(err, &certificate) || errors.As(err, &notTLS) {
 		return false
 	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		return true
-	}
-	var netErr net.Error
-	return errors.As(err, &netErr)
+	return idempotent || isUnreachable(err)
 }
 
 // backoffSleep is the sleep used between retry attempts; it is a package var so
-// tests can deterministically simulate an interrupted backoff (the B2 fix).
+// tests can deterministically simulate an interrupted backoff.
 var backoffSleep = sleepWithContext
 
 func sleepWithContext(ctx context.Context, delay time.Duration) error {
@@ -112,21 +128,18 @@ func parseRetryAfter(value string, now time.Time) (time.Duration, bool) {
 	if value == "" {
 		return 0, false
 	}
-	if seconds, err := strconv.Atoi(value); err == nil {
+	if seconds, err := strconv.ParseInt(value, 10, 64); err == nil {
 		if seconds < 0 {
 			return 0, false
+		}
+		const maxSeconds = (1<<63 - 1) / int64(time.Second)
+		if seconds > maxSeconds {
+			return time.Duration(1<<63 - 1), true
 		}
 		return time.Duration(seconds) * time.Second, true
 	}
 	if t, err := http.ParseTime(value); err == nil {
-		d := time.Until(t)
-		if now := now; !now.IsZero() {
-			d = t.Sub(now)
-		}
-		if d < 0 {
-			d = 0
-		}
-		return d, true
+		return max(t.Sub(now), 0), true
 	}
 	return 0, false
 }

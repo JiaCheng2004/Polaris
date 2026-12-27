@@ -1,11 +1,4 @@
-// Command embeddings is a runnable example: request an embedding vector through
-// a Polaris gateway using the Go SDK.
-//
-//	POLARIS_BASE_URL   gateway URL (default http://localhost:8080)
-//	POLARIS_API_KEY    API key for the gateway
-//	POLARIS_MODEL      model (default openai/text-embedding-3-small)
-//
-//	go run ./examples/go/embeddings
+// Command embeddings turns a text into a vector. See examples/README.md.
 package main
 
 import (
@@ -32,7 +25,7 @@ func run() error {
 	}
 
 	resp, err := c.CreateEmbedding(context.Background(), &client.EmbeddingRequest{
-		Model: getenv("POLARIS_MODEL", "openai/text-embedding-3-small"),
+		Model: getenv("POLARIS_MODEL", "default-embed"),
 		Input: client.NewSingleEmbeddingInput("The quick brown fox jumps over the lazy dog."),
 	})
 	if err != nil {

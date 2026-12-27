@@ -2,24 +2,22 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/JiaCheng2004/Polaris/schema/polaris.config.schema.json",
   "title": "Polaris configuration",
+  "description": "Settings of a Polaris gateway. A setting without a documented default is empty, zero, or false until a file sets it. Rules that involve several settings are checked by polaris --config <file> --verify-models.",
   "type": "object",
   "required": ["version"],
   "additionalProperties": false,
   "properties": {
-    "version": {
-      "const": 2
-    },
+    "version": { "const": 3, "description": "Version of the configuration format." },
     "imports": {
       "type": "array",
-      "items": {
-        "type": "string",
-        "minLength": 1
-      }
+      "items": { "type": "string", "minLength": 1 },
+      "description": "Files to read first, relative to this file. A later file wins over an earlier one, and this file wins over all of them."
     },
     "runtime": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "deployment": { "$ref": "#/$defs/deployment" },
         "server": { "$ref": "#/$defs/server" },
         "auth": { "$ref": "#/$defs/auth" },
         "store": { "$ref": "#/$defs/store" },
@@ -28,7 +26,46 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "enabled": { "type": "boolean" }
+            "enabled": { "type": "boolean", "description": "Serve the routes that manage projects, service accounts, API keys, and budgets." },
+            "admission": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "default_reservation_nanos": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "default": 1000000000,
+                  "description": "Amount in nano-USD that is reserved for a request whose cost cannot be estimated. 1000000000 is 1 USD."
+                },
+                "operation_reservations": {
+                  "type": "object",
+                  "propertyNames": {
+                    "enum": [
+                      "interactions",
+                      "chat_completions",
+                      "responses",
+                      "messages",
+                      "embeddings",
+                      "images",
+                      "videos",
+                      "voice",
+                      "realtime"
+                    ]
+                  },
+                  "additionalProperties": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Amount in nano-USD for a request of this operation whose cost cannot be estimated."
+                  },
+                  "description": "Ceilings that replace default_reservation_nanos for single operations."
+                },
+                "hold_duration": {
+                  "$ref": "#/$defs/duration",
+                  "default": "30m",
+                  "description": "Time after which a reservation is settled in full because the process that made it never finished the request. Must be at least a minute longer than request_deadline."
+                }
+              }
+            }
           }
         },
         "tools": { "$ref": "#/$defs/tools" },
@@ -36,84 +73,328 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "enabled": { "type": "boolean" },
-            "auth": { "type": "array", "items": { "type": "string" } },
+            "enabled": { "type": "boolean", "description": "Serve the MCP endpoint. Not available in production." },
+            "auth": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": { "enum": ["api_key", "oauth"] },
+              "description": "How MCP clients prove who they are. An empty list means api_key."
+            },
             "oauth": {
               "type": "object",
               "additionalProperties": false,
               "properties": {
-                "resource_uri": { "type": "string" },
-                "authorization_servers": { "type": "array", "items": { "type": "string" } },
-                "jwks_cache_ttl": { "type": "string" }
+                "resource_uri": { "$ref": "#/$defs/httpURL", "description": "URL of the MCP endpoint. Access tokens must name it as their audience." },
+                "authorization_servers": {
+                  "type": "array",
+                  "minItems": 1,
+                  "uniqueItems": true,
+                  "items": { "$ref": "#/$defs/httpURL" },
+                  "description": "Issuers whose access tokens are accepted."
+                },
+                "jwks_cache_ttl": {
+                  "$ref": "#/$defs/duration",
+                  "description": "Time that the signing keys of an issuer are remembered. 0 means one hour."
+                }
               }
             }
-          }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": { "auth": { "contains": { "const": "oauth" } } },
+                "required": ["auth"]
+              },
+              "then": {
+                "properties": { "oauth": { "required": ["resource_uri", "authorization_servers"] } },
+                "required": ["oauth"]
+              }
+            }
+          ]
         },
         "files": { "$ref": "#/$defs/files" },
         "pricing": { "$ref": "#/$defs/pricing" },
         "observability": { "$ref": "#/$defs/observability" },
-        "guardrails": { "type": "object" },
+        "guardrails": { "$ref": "#/$defs/guardrails" },
+        "provider_manifests": { "$ref": "#/$defs/providerManifests" },
         "reliability": {
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "retry_budget_ratio": { "type": "number" },
+            "retry_budget_ratio": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "maximum": 1,
+              "default": 0.2,
+              "description": "Retries, hedged requests and failovers after a temporary failure, per recent successful request. Each process may make ten more."
+            },
+            "attempt_budget": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "max_attempts": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 32,
+                  "default": 16,
+                  "description": "Largest number of outbound calls for a request, with retries, redirects, failover, and hedging."
+                },
+                "request_deadline": {
+                  "$ref": "#/$defs/duration",
+                  "default": "15m",
+                  "description": "Time limit of a request with all its calls and streams."
+                },
+                "stream_idle_timeout": {
+                  "$ref": "#/$defs/duration",
+                  "default": "90s",
+                  "description": "Time without progress after which a transfer from or to a provider is cut off."
+                }
+              }
+            },
             "shed": {
               "type": "object",
               "additionalProperties": false,
               "properties": {
-                "enabled": { "type": "boolean" },
-                "global_max_inflight": { "type": "integer" },
-                "per_provider_max_inflight": { "type": "integer" }
-              }
+                "enabled": { "type": "boolean", "description": "Reject requests above the limits below with 503. production requires it." },
+                "global_max_inflight": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "Requests that may run at the same time. 0 means unlimited, which production rejects."
+                },
+                "per_provider_max_inflight": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "Requests that may run at the same time at one provider. 0 means unlimited, which production rejects."
+                }
+              },
+              "allOf": [
+                {
+                  "if": {
+                    "properties": { "enabled": { "const": true } },
+                    "required": ["enabled"]
+                  },
+                  "then": {
+                    "anyOf": [
+                      {
+                        "properties": { "global_max_inflight": { "minimum": 1 } },
+                        "required": ["global_max_inflight"]
+                      },
+                      {
+                        "properties": { "per_provider_max_inflight": { "minimum": 1 } },
+                        "required": ["per_provider_max_inflight"]
+                      }
+                    ]
+                  }
+                }
+              ]
             },
             "breaker_defaults": {
               "type": "object",
               "additionalProperties": false,
               "properties": {
-                "error_rate": { "type": "number" },
-                "min_samples": { "type": "integer" },
-                "open_for": { "type": ["string", "integer"] },
-                "half_open_probes": { "type": "integer" }
+                "error_rate": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1,
+                  "default": 0.5,
+                  "description": "Share of failed requests in the last 30 seconds from which a circuit opens. Every model of a provider has a circuit, and so has the connection to the provider. 0 means the default."
+                },
+                "min_samples": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "default": 20,
+                  "description": "Requests that must have ended in this time before a circuit can open. 0 means the default."
+                },
+                "open_for": {
+                  "$ref": "#/$defs/duration",
+                  "default": "30s",
+                  "description": "Time without requests before an open circuit lets test requests pass. 0 means the default."
+                },
+                "half_open_probes": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "default": 3,
+                  "description": "Test requests that must succeed to close the circuit. 0 means the default."
+                }
               }
             },
             "idempotency": {
               "type": "object",
               "additionalProperties": false,
               "properties": {
-                "enabled": { "type": "boolean" },
-                "ttl": { "type": ["string", "integer"] }
+                "enabled": {
+                  "type": "boolean",
+                  "default": true,
+                  "description": "Stores the response to a request with an Idempotency-Key and returns it when the request is repeated. Required in production."
+                },
+                "ttl": { "$ref": "#/$defs/duration", "default": "24h", "description": "Time that a stored response can be repeated. Must be at least a minute longer than request_deadline." }
+              }
+            }
+          }
+        },
+        "security": { "$ref": "#/$defs/security" }
+      }
+    },
+    "providers": { "type": "object", "propertyNames": { "minLength": 1 }, "additionalProperties": { "$ref": "#/$defs/provider" } },
+    "routing": { "$ref": "#/$defs/routing" }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "runtime": {
+            "properties": { "deployment": { "properties": { "profile": { "const": "production" } }, "required": ["profile"] } },
+            "required": ["deployment"]
+          }
+        },
+        "required": ["runtime"]
+      },
+      "then": {
+        "properties": {
+          "runtime": {
+            "properties": {
+              "observability": {
+                "properties": { "audit": { "properties": { "enabled": { "const": true } } } }
+              },
+              "cache": {
+                "properties": { "response_cache": { "properties": { "semantic": { "properties": { "enabled": { "const": false } } } } } }
+              }
+            }
+          },
+          "providers": {
+            "type": "object",
+            "additionalProperties": {
+              "properties": {
+                "transport": {
+                  "properties": {
+                    "base_url": { "type": "string", "pattern": "^https://" },
+                    "files_base_url": { "type": "string", "pattern": "^https://" }
+                  }
+                },
+                "models": {
+                  "properties": {
+                    "overrides": {
+                      "additionalProperties": {
+                        "properties": {
+                          "endpoint": { "type": "string", "pattern": "^(https|wss)://" },
+                          "realtime_session": {
+                            "properties": { "url": { "type": "string", "pattern": "^(https|wss)://" } }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
               }
             }
           }
         }
       }
-    },
-    "providers": {
-      "type": "object",
-      "additionalProperties": { "$ref": "#/$defs/provider" }
-    },
-    "routing": { "$ref": "#/$defs/routing" }
-  },
+    }
+  ],
   "$defs": {
+    "deployment": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "profile": {
+          "enum": ["evaluation", "production"],
+          "default": "evaluation",
+          "description": "evaluation accepts local dependencies. production requires durable and authenticated dependencies, TLS, and finite limits."
+        },
+        "environment": {
+          "type": "string",
+          "pattern": "^[a-z0-9]+$",
+          "default": "local",
+          "description": "Short name of the environment. It becomes part of new project API keys."
+        }
+      }
+    },
     "duration": {
       "type": "string",
-      "pattern": "^[0-9]+(ns|us|µs|ms|s|m|h)([0-9]+(ns|us|µs|ms|s|m|h))*$"
+      "description": "One or more numbers with a unit, such as 90s, 1.5h, or 1h30m. The units are ns, us, ms, s, m, and h.",
+      "pattern": "^(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+|\\$\\{[A-Z0-9_]+\\})$"
     },
-    "hashedSecret": {
+    "rateLimit": {
       "type": "string",
-      "pattern": "^(|sha256:.+|\\$\\{[A-Z0-9_]+\\})$"
+      "description": "Requests per window, such as 60/min.",
+      "pattern": "^(0*[1-9][0-9]*/(s|sec|second|m|min|minute|h|hour|d|day)|\\$\\{[A-Z0-9_]+\\})$"
     },
+    "modelPattern": {
+      "type": "string",
+      "description": "A provider/model id in which * stands for any text, including /. There is no other wildcard.",
+      "pattern": "^([^\\s?\\[\\]{}\\\\]+|\\$\\{[A-Z0-9_]+\\})$"
+    },
+    "httpURL": { "type": "string", "format": "uri", "pattern": "^https?://[^/?#@]+(/[^?#]*)?$" },
+    "providerURL": { "type": "string", "format": "uri", "pattern": "^(https?|wss?)://[^/?#@]+(/[^?#]*)?$" },
+    "modality": { "enum": ["chat", "embed", "image", "video", "voice", "audio", "files"] },
+    "capability": {
+      "enum": [
+        "vision",
+        "function_calling",
+        "streaming",
+        "json_mode",
+        "audio_input",
+        "audio_output",
+        "pdf_input",
+        "document_input",
+        "file_reference",
+        "video_input",
+        "generation",
+        "editing",
+        "multi_reference",
+        "tts",
+        "stt",
+        "text_to_video",
+        "image_to_video",
+        "last_frame",
+        "reference_images",
+        "native_audio",
+        "reasoning",
+        "hosted_tool_web_search",
+        "hosted_tool_code_interpreter",
+        "hosted_tool_computer_use",
+        "hosted_tool_url_context",
+        "anthropic_messages"
+      ]
+    },
+    "secretValue": { "type": "string", "anyOf": [{ "minLength": 32 }, { "pattern": "^\\$\\{[A-Z0-9_]+\\}$" }] },
+    "hashedSecret": { "type": "string", "pattern": "^(|sha256:[0-9a-f]{64}|\\$\\{[A-Z0-9_]+\\})$" },
     "server": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "host": { "type": "string" },
-        "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
-        "read_timeout": { "$ref": "#/$defs/duration" },
-        "write_timeout": { "$ref": "#/$defs/duration" },
-        "shutdown_timeout": { "$ref": "#/$defs/duration" },
-        "max_body_bytes": { "type": "integer", "minimum": 1 },
+        "host": { "type": "string", "minLength": 1, "default": "127.0.0.1", "description": "Address of the public listener." },
+        "port": { "type": "integer", "minimum": 1, "maximum": 65535, "default": 8080, "description": "Port of the public listener." },
+        "read_timeout": { "$ref": "#/$defs/duration", "default": "30s", "description": "Longest time that a client may pause while it sends a request. It does not limit how long an upload takes altogether." },
+        "read_header_timeout": { "$ref": "#/$defs/duration", "default": "10s", "description": "Time to read the headers of a request." },
+        "write_timeout": {
+          "$ref": "#/$defs/duration",
+          "default": "2m",
+          "description": "Longest time that a client may take to accept a part of an answer. It does not limit how long an answer takes altogether; reliability.attempt_budget.request_deadline does."
+        },
+        "idle_timeout": {
+          "$ref": "#/$defs/duration",
+          "default": "2m",
+          "description": "Time that an unused connection stays open. 0 means read_timeout."
+        },
+        "drain_delay": {
+          "$ref": "#/$defs/duration",
+          "default": "500ms",
+          "description": "Time that a gateway which is asked to stop still accepts requests while /ready already reports that it is draining, so that load balancers can take notice. It is a part of shutdown_timeout."
+        },
+        "shutdown_timeout": {
+          "$ref": "#/$defs/duration",
+          "default": "15s",
+          "description": "Time that running requests and realtime sessions get to finish when the process stops. Whatever takes longer is cut off."
+        },
+        "max_body_bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 67108864,
+          "description": "Largest request body. A route can have a lower limit of its own."
+        },
+        "max_header_bytes": { "type": "integer", "minimum": 1, "default": 1048576, "description": "Largest size of all headers of a request." },
         "cors": { "$ref": "#/$defs/cors" }
       }
     },
@@ -121,44 +402,138 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "enabled": { "type": "boolean" },
+        "enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Let web pages of the allowed origins use the gateway. Without it, no page can: WebSocket and MCP requests that name an Origin are rejected, and with auth.mode none all requests that do."
+        },
         "allowed_origins": {
           "type": "array",
-          "items": { "type": "string", "minLength": 1 }
+          "items": { "type": "string", "minLength": 1 },
+          "default": [
+            "http://localhost",
+            "http://localhost:*",
+            "http://127.0.0.1",
+            "http://127.0.0.1:*",
+            "https://localhost",
+            "https://localhost:*",
+            "https://127.0.0.1",
+            "https://127.0.0.1:*"
+          ],
+          "description": "Origins whose pages may call the gateway. The port can be *, as in http://localhost:*."
         },
         "allowed_headers": {
           "type": "array",
-          "items": { "type": "string", "minLength": 1 }
+          "items": { "type": "string", "minLength": 1 },
+          "default": [
+            "Accept",
+            "Authorization",
+            "Content-Type",
+            "Idempotency-Key",
+            "Last-Event-ID",
+            "Mcp-Method",
+            "Mcp-Name",
+            "Mcp-Protocol-Version",
+            "Mcp-Session-Id",
+            "X-Request-ID"
+          ],
+          "description": "Request headers that pages may send."
         },
         "allowed_methods": {
           "type": "array",
-          "items": { "type": "string", "minLength": 1 }
+          "items": { "type": "string", "minLength": 1 },
+          "default": ["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+          "description": "Methods that pages may use."
         },
         "exposed_headers": {
           "type": "array",
-          "items": { "type": "string", "minLength": 1 }
+          "items": { "type": "string", "minLength": 1 },
+          "default": [
+            "Content-Digest",
+            "Content-Disposition",
+            "ETag",
+            "Idempotency-Replayed",
+            "Mcp-Session-Id",
+            "Retry-After",
+            "WWW-Authenticate",
+            "X-RateLimit-Remaining",
+            "X-Request-ID",
+            "X-Trace-ID",
+            "X-Polaris-Cache",
+            "X-Polaris-Fallback",
+            "X-Polaris-Resolved-Model",
+            "X-Polaris-Resolved-Provider",
+            "X-Polaris-Routing-Mode"
+          ],
+          "description": "Response headers that pages may read."
         },
-        "allow_credentials": { "type": "boolean" },
-        "max_age": { "$ref": "#/$defs/duration" }
+        "allow_credentials": { "type": "boolean", "description": "Let browsers send cookies. Not possible together with the origin *." },
+        "max_age": {
+          "$ref": "#/$defs/duration",
+          "default": "1h",
+          "description": "Time that browsers may remember the answer to a preflight request."
+        }
       }
     },
     "auth": {
       "type": "object",
-      "additionalProperties": true,
+      "additionalProperties": false,
       "properties": {
-        "mode": { "enum": ["none", "static", "external", "virtual_keys", "multi-user"] },
-        "bootstrap_admin_key_hash": { "$ref": "#/$defs/hashedSecret" },
-        "admin_key_hash": { "$ref": "#/$defs/hashedSecret" },
-        "static_keys": { "type": "array" },
+        "mode": {
+          "enum": ["none", "static", "external", "virtual_keys", "multi-user", "project"],
+          "default": "none",
+          "description": "How callers prove who they are. production requires project, which works only there; the other modes are for evaluation."
+        },
+        "bootstrap_admin_key_hash": {
+          "$ref": "#/$defs/hashedSecret",
+          "description": "First administrator key of the virtual_keys mode. SHA-256 of the key, written as sha256: and 64 lowercase hexadecimal digits."
+        },
+        "static_keys": { "type": "array", "items": { "$ref": "#/$defs/staticKey" }, "description": "API keys of the static mode." },
+        "api_keys": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "active_pepper_id": { "type": "string", "minLength": 1, "description": "Pepper that new API keys are hashed with." },
+            "peppers": {
+              "type": "object",
+              "propertyNames": { "minLength": 1 },
+              "additionalProperties": { "$ref": "#/$defs/secretValue" },
+              "description": "Secrets by id, each at least 32 bytes long. Keep a pepper while keys that were hashed with it are in use."
+            }
+          }
+        },
         "external": {
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "provider": { "const": "signed_headers" },
-            "shared_secret": { "type": "string" },
-            "max_clock_skew": { "$ref": "#/$defs/duration" },
-            "cache_ttl": { "$ref": "#/$defs/duration" }
+            "provider": { "const": "signed_headers", "default": "signed_headers", "description": "How the proxy proves the identity of a caller." },
+            "shared_secret": { "type": "string", "description": "Secret with which the proxy signs the identity headers." },
+            "max_clock_skew": {
+              "$ref": "#/$defs/duration",
+              "default": "1m",
+              "description": "Largest accepted difference between the time of a signature and the clock of the gateway."
+            }
           }
+        }
+      }
+    },
+    "staticKey": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "key_hash", "allowed_models"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "description": "Name of the key in usage records." },
+        "key_hash": {
+          "type": "string",
+          "pattern": "^(sha256:[0-9a-f]{64}|\\$\\{[A-Z0-9_]+\\})$",
+          "description": "SHA-256 of the key, written as sha256: and 64 lowercase hexadecimal digits."
+        },
+        "rate_limit": { "$ref": "#/$defs/rateLimit", "description": "Limit of this key. Without it, runtime.cache.rate_limit.default applies." },
+        "allowed_models": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/modelPattern" },
+          "description": "Models that the key may use, as provider/model ids or patterns in which * stands for any text."
         }
       }
     },
@@ -166,52 +541,185 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "driver": { "enum": ["sqlite", "postgres"] },
-        "dsn": { "type": "string" },
-        "max_connections": { "type": "integer", "minimum": 1 },
-        "log_retention_days": { "type": "integer", "minimum": 1 },
-        "log_buffer_size": { "type": "integer", "minimum": 1 },
-        "log_flush_interval": { "$ref": "#/$defs/duration" }
+        "driver": {
+          "enum": ["sqlite", "postgres"],
+          "default": "sqlite",
+          "description": "Kind of database. sqlite serves a single evaluation process; production requires postgres."
+        },
+        "dsn": {
+          "type": "string",
+          "minLength": 1,
+          "default": "./polaris.db",
+          "description": "Path of the SQLite file, or a PostgreSQL connection string."
+        },
+        "max_connections": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647,
+          "default": 1,
+          "description": "Largest number of open database connections."
+        },
+        "log_retention_days": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 36500,
+          "default": 30,
+          "description": "Days that request and usage records are kept."
+        },
+        "audit_retention_days": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 36500,
+          "default": 365,
+          "description": "Days that audit records are kept."
+        },
+        "log_buffer_size": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 1000,
+          "description": "Records that may wait in memory for the database. Further records are dropped and counted in a metric."
+        },
+        "log_flush_interval": { "$ref": "#/$defs/duration", "default": "5s", "description": "Longest time that a record waits in memory." }
       }
     },
     "cache": {
       "type": "object",
-      "additionalProperties": true,
+      "additionalProperties": false,
       "properties": {
-        "driver": { "enum": ["memory", "redis"] },
-        "url": { "type": "string" }
+        "driver": {
+          "enum": ["memory", "redis", "valkey"],
+          "default": "memory",
+          "description": "Where rate limits and cached responses live. memory serves a single evaluation process; production requires valkey. redis means the same as valkey."
+        },
+        "url": { "type": "string", "description": "Address of the Valkey server, such as rediss://:password@host:6379/0." },
+        "tls": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "ca_file": { "type": "string", "description": "PEM file with certificate authorities to trust in addition to those of the system." },
+            "cert_file": { "type": "string", "description": "PEM file with the client certificate." },
+            "key_file": { "type": "string", "description": "PEM file with the private key of the client certificate." },
+            "server_name": { "type": "string", "description": "Name in the certificate of the server, when it differs from the host in url." }
+          }
+        },
+        "rate_limit": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean", "default": true, "description": "Limit the number of requests per key." },
+            "default": { "$ref": "#/$defs/rateLimit", "default": "60/min", "description": "Limit of keys that have none of their own." },
+            "fail_mode": {
+              "enum": ["open", "closed"],
+              "default": "open",
+              "description": "What happens when Valkey is unreachable: open counts inside the process, closed answers with 503."
+            }
+          }
+        },
+        "response_cache": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean", "description": "Reuse the responses to identical embedding requests." },
+            "ttl": { "$ref": "#/$defs/duration", "default": "24h", "description": "Time that a response can be reused." },
+            "max_entries_per_model": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 100,
+              "description": "Largest number of responses that are kept for a model and an authorization scope."
+            },
+            "similarity_threshold": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1,
+              "default": 0.95,
+              "description": "Similarity from which the semantic cache treats two requests as the same."
+            },
+            "semantic": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "description": "Reuses responses to similar requests. Evaluation only: production rejects it until embedding lookups take part in project admission and usage accounting."
+                },
+                "embedding_model": { "type": "string", "description": "Model that turns requests into vectors, as a provider/model id." },
+                "max_turns": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "Number of recent conversation turns that are compared by similarity."
+                },
+                "max_temperature": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 2,
+                  "description": "Highest temperature of requests that the semantic cache may answer."
+                }
+              }
+            }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": { "semantic": { "properties": { "enabled": { "const": true } }, "required": ["enabled"] } },
+                "required": ["semantic"]
+              },
+              "then": {
+                "properties": {
+                  "enabled": { "const": true },
+                  "semantic": {
+                    "properties": {
+                      "embedding_model": { "type": "string", "pattern": "^[^/]+/.+$" },
+                      "max_turns": { "type": "integer", "minimum": 1 }
+                    },
+                    "required": ["embedding_model", "max_turns"]
+                  }
+                },
+                "required": ["enabled"]
+              }
+            }
+          ]
+        }
       }
     },
     "tools": {
       "type": "object",
       "additionalProperties": false,
-      "properties": {
-        "enabled": { "type": "boolean" },
-        "local": {
-          "type": "object",
-          "additionalProperties": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "implementation": { "type": "string", "minLength": 1 }
-            }
-          }
-        }
-      }
+      "properties": { "enabled": { "type": "boolean", "description": "Offer the tools that run inside the gateway. Not available in production." } }
     },
     "files": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "enabled": { "type": "boolean" },
+        "enabled": { "type": "boolean", "default": true, "description": "Serve the files API." },
         "ingestion": {
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "max_upload_bytes": { "type": "integer", "minimum": 0 },
+            "max_upload_bytes": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1073741824,
+              "default": 52428800,
+              "description": "Largest upload. runtime.server.max_body_bytes must be at least 1 MiB larger. 0 means the default."
+            },
+            "allow_url": { "type": "boolean", "description": "Let callers name a URL from which the gateway downloads the file." },
             "allowed_mime": {
               "type": "array",
-              "items": { "type": "string", "minLength": 1 }
+              "items": { "type": "string", "minLength": 1 },
+              "default": [
+                "application/pdf",
+                "application/json",
+                "application/xml",
+                "application/x-yaml",
+                "application/yaml",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                "text/*",
+                "image/*",
+                "audio/*"
+              ],
+              "description": "Media types that can be uploaded. The subtype can be *. An empty list means the default."
             }
           }
         },
@@ -219,30 +727,84 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "inline_max_bytes": { "type": "integer", "minimum": 0 },
-            "blob_store": { "enum": ["none", "disk", "s3"] },
-            "disk_path": { "type": "string" },
-            "s3": {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "endpoint": { "type": "string" },
-                "bucket": { "type": "string" },
-                "region": { "type": "string" },
-                "access_key_id": { "type": "string" },
-                "secret_access_key": { "type": "string" },
-                "session_token": { "type": "string" },
-                "use_ssl": { "type": "boolean" }
-              }
+            "inline_max_bytes": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 5242880,
+              "description": "Largest file that is kept in the database. production requires 0, which keeps none there."
+            },
+            "max_project_bytes": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Total size of the files of a project. 0 means unlimited, which production rejects."
+            },
+            "max_project_files": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Number of files of a project. 0 means unlimited, which production rejects."
+            },
+            "max_staged_bytes_per_project": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 1073741824,
+              "description": "Total size of the unfinished uploads of a project. 0 means the default, but production requires a value."
+            },
+            "blob_store": {
+              "enum": ["none", "disk", "s3"],
+              "default": "none",
+              "description": "Where files that exceed inline_max_bytes are kept: nowhere (none), in a directory (disk), or in a bucket (s3). production requires s3."
+            },
+            "deployment_id": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+              "description": "Name of this connection. Stored files refer to it, so use a new name whenever the connection changes."
+            },
+            "disk_path": { "type": "string", "default": "./data/files", "description": "Directory of the disk store." },
+            "s3": { "$ref": "#/$defs/fileS3" },
+            "retained_authorities": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["blob_store", "deployment_id"],
+                "properties": {
+                  "blob_store": { "enum": ["disk", "s3"], "description": "Kind of the earlier store." },
+                  "deployment_id": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+                    "description": "Name that the connection had when it was active."
+                  },
+                  "disk_path": { "type": "string", "minLength": 1, "description": "Directory of the earlier disk store." },
+                  "s3": { "$ref": "#/$defs/fileS3" }
+                },
+                "allOf": [
+                  { "if": { "properties": { "blob_store": { "const": "disk" } }, "required": ["blob_store"] }, "then": { "required": ["disk_path"] } },
+                  {
+                    "if": {
+                      "properties": { "blob_store": { "const": "s3" } },
+                      "required": ["blob_store"]
+                    },
+                    "then": {
+                      "required": ["s3"],
+                      "properties": {
+                        "s3": {
+                          "required": ["endpoint", "bucket"],
+                          "properties": { "endpoint": { "minLength": 1 }, "bucket": { "minLength": 1 } }
+                        }
+                      }
+                    }
+                  }
+                ]
+              },
+              "description": "Earlier connections that stored files still refer to. The gateway only reads and deletes files there."
             }
           }
         },
         "downloads": {
           "type": "object",
           "additionalProperties": false,
-          "properties": {
-            "token_ttl": { "$ref": "#/$defs/duration" }
-          }
+          "properties": { "token_ttl": { "$ref": "#/$defs/duration", "default": "10m", "description": "Time that a signed download link is valid." } }
         },
         "ssrf": {
           "type": "object",
@@ -250,11 +812,15 @@
           "properties": {
             "allowed_schemes": {
               "type": "array",
-              "items": { "enum": ["http", "https"] }
+              "items": { "enum": ["http", "https"] },
+              "default": ["https"],
+              "description": "Schemes of the URLs that the gateway may download from. Production permits only https."
             },
             "deny_hosts": {
               "type": "array",
-              "items": { "type": "string", "minLength": 1 }
+              "items": { "type": "string", "minLength": 1 },
+              "default": ["169.254.169.254", "metadata.google.internal"],
+              "description": "Hosts that the gateway never downloads from. Private and local addresses are always refused."
             }
           }
         },
@@ -262,51 +828,38 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "inline_fallback_max": { "type": "integer", "minimum": 0 }
+            "inline_fallback_max": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 5242880,
+              "description": "Largest file that is sent inside a request to a provider that cannot store files."
+            }
           }
         },
-        "understanding": {
+        "lifecycle": {
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "enabled": { "type": "boolean" },
-            "mode": { "enum": ["disabled", "explicit", "auto_fallback"] },
-            "profile": { "enum": ["fast", "balanced", "quality"] },
-            "max_bytes": { "type": "integer", "minimum": 0 },
-            "max_text_chars": { "type": "integer", "minimum": 0 },
-            "cache_artifacts": { "type": "boolean" },
-            "chunking": {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "enabled": { "type": "boolean" },
-                "max_chars": { "type": "integer", "minimum": 0 },
-                "overlap_chars": { "type": "integer", "minimum": 0 }
-              }
+            "active_key_id": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+              "default": "evaluation-local",
+              "description": "Key that derives the references to newly stored files."
             },
-            "processors": {
-              "type": "array",
-              "items": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                  "enabled": { "type": "boolean" },
-                  "name": { "type": "string" },
-                  "backend": { "enum": ["http", "remote_http", "tika"] },
-                  "endpoint": { "type": "string" },
-                  "method": { "type": "string" },
-                  "version": { "type": "string" },
-                  "timeout": { "type": "string" },
-                  "priority": { "type": "integer" },
-                  "mime_types": { "type": "array", "items": { "type": "string" } },
-                  "file_classes": { "type": "array", "items": { "enum": ["text", "image", "pdf", "office_document", "office_spreadsheet", "office_presentation", "audio", "video", "archive", "unknown"] } },
-                  "artifacts": { "type": "array", "items": { "enum": ["text", "metadata", "ocr_text", "layout", "table", "form", "chunk", "image_caption", "image_metadata", "embedding", "raw"] } },
-                  "capabilities": { "type": "array", "items": { "enum": ["detect", "text_extract", "metadata", "ocr", "layout", "table_extract", "form_extract", "image_caption", "chunk", "embed"] } },
-                  "profiles": { "type": "array", "items": { "enum": ["fast", "balanced", "quality"] } },
-                  "headers": { "type": "object", "additionalProperties": { "type": "string" } },
-                  "ocr": { "type": "boolean" }
-                }
-              }
+            "keys": {
+              "type": "object",
+              "propertyNames": { "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$" },
+              "additionalProperties": { "$ref": "#/$defs/secretValue" },
+              "description": "Secrets by id, each at least 32 bytes long. Keep a key while files that were stored under it exist. The built-in key is for evaluation only."
+            },
+            "upload_grace_period": { "$ref": "#/$defs/duration", "default": "1h", "description": "How long unfinished uploads, and copies at providers that are no longer used, stay before they are deleted. Must be at least a minute longer than request_deadline." },
+            "default_ttl": {
+              "$ref": "#/$defs/duration",
+              "description": "Lifetime of files that are uploaded without expires_at. 0 means unlimited, which production rejects."
+            },
+            "max_ttl": {
+              "$ref": "#/$defs/duration",
+              "description": "Longest lifetime that callers can ask for. 0 means unlimited, which production rejects."
             }
           }
         }
@@ -316,63 +869,401 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "file": { "type": "string" },
-        "reload_interval_seconds": { "type": "integer", "minimum": 0 },
-        "fail_on_missing": { "type": "boolean" }
+        "file": { "type": "string", "description": "YAML file with prices that replace or extend the built-in ones." },
+        "reload_interval_seconds": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 30,
+          "description": "How often the file is checked for changes. 0 means never."
+        },
+        "fail_on_missing": { "type": "boolean", "description": "Reject requests to models without a price." }
+      }
+    },
+    "security": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "dangerously_allow_insecure_dependency_transport": {
+          "type": "boolean",
+          "default": false,
+          "description": "Accept plaintext connections to PostgreSQL, Valkey, S3, and the trace collector, and downloads by http URL, in production. Only for isolated test setups."
+        },
+        "token_signing": {
+          "type": "object",
+          "description": "Keys that sign download links, realtime sessions, and in evaluation the ids of video jobs. Production requires them. Without them, a gateway for evaluation makes a key that lasts until its process ends.",
+          "additionalProperties": false,
+          "properties": {
+            "active_key_id": { "type": "string", "minLength": 1, "description": "Key that signs new download, job, and session tokens." },
+            "keys": {
+              "type": "object",
+              "propertyNames": { "minLength": 1 },
+              "additionalProperties": { "$ref": "#/$defs/secretValue" },
+              "description": "Secrets by id, each at least 32 bytes long. Keep a key until every token that it signed has expired."
+            }
+          }
+        }
+      }
+    },
+    "guardrails": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean", "description": "Apply the policies." },
+        "policies": { "type": "array", "items": { "$ref": "#/$defs/guardrailPolicy" } }
+      }
+    },
+    "providerManifests": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean", "description": "Allow only operations that a provider manifest admits. production requires it." },
+        "directory": { "type": "string", "minLength": 1, "description": "Directory with the manifests." },
+        "max_evidence_age": {
+          "$ref": "#/$defs/duration",
+          "description": "Age at which test evidence stops counting. 0 leaves the decision to the manifest."
+        },
+        "allow_quarantined": { "type": "boolean", "description": "Also allow operations that are quarantined because nobody has verified them." },
+        "allow_preview": { "type": "boolean", "description": "Also allow preview operations." },
+        "allow_experimental": { "type": "boolean", "description": "Also allow experimental operations." },
+        "allow_deprecated": { "type": "boolean", "description": "Also allow deprecated operations. production rejects this." },
+        "allow_faithful_emulation": { "type": "boolean", "description": "Also allow features that the gateway emulates without loss." },
+        "contexts": {
+          "type": "object",
+          "propertyNames": { "minLength": 1 },
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "deployment": { "type": "string", "minLength": 1, "description": "Provider deployment whose evidence counts." },
+              "region": { "type": "string", "minLength": 1, "description": "Provider region whose evidence counts." }
+            },
+            "anyOf": [{ "required": ["deployment"] }, { "required": ["region"] }]
+          }
+        },
+        "model_digests": {
+          "type": "object",
+          "propertyNames": { "pattern": "^[^/]+/.+$" },
+          "additionalProperties": { "type": "string", "minLength": 1 },
+          "description": "Digests of the reviewed model metadata, by provider/model id."
+        }
+      }
+    },
+    "guardrailPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "phase", "action", "fail_mode", "match", "detectors"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "description": "Unique name of the policy." },
+        "phase": { "enum": ["request", "response", "both"], "description": "Which text is checked." },
+        "action": {
+          "enum": ["observe", "redact", "block"],
+          "description": "What a finding leads to: observe only records it, redact removes the text, block rejects the request or withholds the answer."
+        },
+        "fail_mode": { "enum": ["open", "closed"], "description": "What happens when a detector fails: open lets the text pass, closed blocks it." },
+        "match": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["model"],
+          "properties": { "model": { "$ref": "#/$defs/modelPattern", "description": "Models that the policy applies to." } }
+        },
+        "detectors": {
+          "type": "object",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "properties": {
+            "pii": { "$ref": "#/$defs/piiDetector" },
+            "secrets": { "$ref": "#/$defs/secretsDetector" },
+            "prompt_injection": { "$ref": "#/$defs/promptInjectionDetector" },
+            "content": { "$ref": "#/$defs/contentDetector" },
+            "webhook": { "$ref": "#/$defs/webhookDetector" },
+            "llm_judge": { "$ref": "#/$defs/llmJudgeDetector" }
+          }
+        }
+      }
+    },
+    "piiDetector": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "types": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "enum": ["email", "phone", "ssn", "credit_card", "ipv4", "ipv6", "iban"] },
+          "description": "Kinds of personal data to look for. An empty list means all."
+        }
+      }
+    },
+    "secretsDetector": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "types": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "aws_access_key",
+              "github_pat",
+              "slack_token",
+              "openai_api_key",
+              "anthropic_api_key",
+              "google_api_key",
+              "jwt",
+              "pem",
+              "gcp_sa",
+              "high_entropy"
+            ]
+          },
+          "description": "Kinds of secrets to look for. An empty list means all but high_entropy."
+        }
+      }
+    },
+    "promptInjectionDetector": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "threshold": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Score from which text counts as an injection attempt. 0 means 0.5."
+        }
+      }
+    },
+    "contentDetector": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["terms"],
+      "properties": {
+        "terms": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Words and phrases to look for, in upper or lower case."
+        }
+      }
+    },
+    "webhookDetector": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["url", "timeout_ms"],
+      "properties": {
+        "url": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https?://",
+          "description": "Service that checks the text. production requires https."
+        },
+        "timeout_ms": { "type": "integer", "minimum": 1, "maximum": 30000, "description": "Time limit of a check in milliseconds." }
+      }
+    },
+    "llmJudgeDetector": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["model", "timeout_ms"],
+      "properties": {
+        "model": { "type": "string", "pattern": "^[^/]+/.+$", "description": "Model that judges the text, as a provider/model id." },
+        "prompt": { "type": "string", "description": "Description of what counts as a violation." },
+        "timeout_ms": { "type": "integer", "minimum": 1, "maximum": 30000, "description": "Time limit of a judgement in milliseconds." }
       }
     },
     "observability": {
       "type": "object",
-      "additionalProperties": true,
+      "additionalProperties": false,
       "properties": {
-        "metrics": { "type": "object" },
-        "logging": { "type": "object" },
-        "traces": { "type": "object" },
-        "audit": { "type": "object" }
+        "metrics": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean", "default": true, "description": "Serve Prometheus metrics." },
+            "path": {
+              "type": "string",
+              "pattern": "^(/[A-Za-z0-9_~-][A-Za-z0-9._~-]*)+$",
+              "not": { "pattern": "^/(health|ready|v1|mcp)(/|$)" },
+              "default": "/metrics",
+              "description": "Path of the metrics. Paths below /health, /ready, /v1, and /mcp belong to Polaris itself."
+            },
+            "listen_address": {
+              "type": "string",
+              "minLength": 1,
+              "default": "127.0.0.1:9090",
+              "description": "Address of the private listener that serves readiness and metrics in production."
+            }
+          }
+        },
+        "logging": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "level": { "enum": ["debug", "info", "warn", "error"], "default": "info", "description": "Least severe messages that are logged." },
+            "format": { "enum": ["json", "text"], "default": "json", "description": "Format of the log lines." }
+          }
+        },
+        "traces": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean", "description": "Send traces to an OpenTelemetry collector over OTLP/HTTP." },
+            "endpoint": { "type": "string", "description": "URL of the collector. Traces go to its path /v1/traces unless the URL has a path of its own." },
+            "insecure": {
+              "type": "boolean",
+              "description": "Must be true for an http:// endpoint and false for an https:// endpoint. production rejects true."
+            },
+            "service_name": { "type": "string", "default": "polaris", "description": "Name of this service in the traces." },
+            "sample_ratio": { "type": "number", "minimum": 0, "maximum": 1, "default": 1, "description": "Share of the requests that are traced. A request that already belongs to a trace is traced if that trace is." },
+            "genai": {
+              "type": "boolean",
+              "description": "Add the gen_ai.* attributes of OpenTelemetry to request spans. They never hold prompts or answers."
+            }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": { "enabled": { "const": true } },
+                "required": ["enabled"]
+              },
+              "then": {
+                "properties": { "endpoint": { "type": "string", "minLength": 1 }, "service_name": { "type": "string", "minLength": 1 } },
+                "required": ["endpoint"]
+              }
+            }
+          ]
+        },
+        "audit": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": { "enabled": { "type": "boolean", "default": true, "description": "Write the audit trail. production requires it." } }
+        }
+      }
+    },
+    "providerCredentials": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "api_key": { "type": "string", "description": "API key." },
+        "access_key_id": { "type": "string", "description": "Access key id for providers with signed requests, such as Amazon Bedrock." },
+        "access_key_secret": { "type": "string", "description": "Secret of the access key." },
+        "session_token": { "type": "string", "description": "Session token of a temporary access key." },
+        "app_id": { "type": "string", "description": "Application id for ByteDance speech." },
+        "speech_api_key": { "type": "string", "description": "API key for ByteDance speech." },
+        "speech_access_token": { "type": "string", "description": "Access token for ByteDance speech." },
+        "credentials_file": {
+          "type": "string",
+          "description": "Absolute path of a Google service_account or external_account file. Use a new path for every deployment_id. A retained Google Vertex connection requires it."
+        },
+        "project_name": { "type": "string", "description": "ByteDance project." },
+        "project_id": { "type": "string", "description": "Google Cloud project." },
+        "location": { "type": "string", "description": "Region of Amazon Bedrock or Google Vertex." }
+      }
+    },
+    "providerTransport": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "base_url": { "$ref": "#/$defs/httpURL", "description": "Address of the provider, when it is not the built-in one." },
+        "files_base_url": {
+          "$ref": "#/$defs/httpURL",
+          "description": "Address of the provider's files API. Providers that need it, such as Qwen, store no files without it."
+        },
+        "timeout": {
+          "$ref": "#/$defs/duration",
+          "description": "Time limit of an ordinary call. Streams and large transfers must only start within it. Each provider has its own default."
+        },
+        "retry": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "max_attempts": { "type": "integer", "minimum": 0, "description": "Attempts for one call, including the first. 0 and 1 mean no retry." },
+            "initial_delay": {
+              "$ref": "#/$defs/duration",
+              "description": "Longest random wait before the first retry. It doubles for each further retry, up to 5s. 0 means 200ms."
+            }
+          }
+        }
+      }
+    },
+    "providerCleanupAuthority": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["deployment_id", "credentials"],
+      "properties": {
+        "deployment_id": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "description": "Name that the connection had when it was active."
+        },
+        "credentials": { "$ref": "#/$defs/providerCredentials" },
+        "transport": { "$ref": "#/$defs/providerTransport" }
+      }
+    },
+    "providerRuntimeAuthority": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["deployment_id", "retain_until", "credentials", "models"],
+      "properties": {
+        "deployment_id": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "description": "Name that the connection has while it is active."
+        },
+        "retain_until": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+          "description": "UTC time at which the connection stops working, at most eight days ahead. An expired entry is ignored."
+        },
+        "credentials": { "$ref": "#/$defs/providerCredentials" },
+        "transport": { "$ref": "#/$defs/providerTransport" },
+        "models": { "$ref": "#/$defs/providerModels" }
+      }
+    },
+    "providerBilling": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "tier": {
+          "enum": ["batch", "flex", "priority", "standard"],
+          "description": "Price tier that the provider guarantees for this connection. Every selected model must have it in the rate card."
+        },
+        "deployment": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$",
+          "description": "Deployment in the rate card whose prices apply to this connection. Every selected model must have it."
+        }
       }
     },
     "provider": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "enabled": { "type": "boolean" },
-        "credentials": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "api_key": { "type": "string" },
-            "access_key_id": { "type": "string" },
-            "access_key_secret": { "type": "string" },
-            "session_token": { "type": "string" },
-            "app_id": { "type": "string" },
-            "speech_api_key": { "type": "string" },
-            "speech_access_token": { "type": "string" },
-            "secret_key": { "type": "string" },
-            "project_name": { "type": "string" },
-            "project_id": { "type": "string" },
-            "location": { "type": "string" }
-          }
+        "enabled": { "type": "boolean", "description": "false removes the provider. A provider is enabled unless this is set." },
+        "deployment_id": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "description": "Name of this connection, required in production. Tokens, jobs, and files refer to it, so use a new name whenever the account, a credential, or an address changes."
         },
-        "transport": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "base_url": { "type": "string" },
-            "control_base_url": { "type": "string" },
-            "timeout": { "$ref": "#/$defs/duration" },
-            "retry": {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "max_attempts": { "type": "integer", "minimum": 0 },
-                "backoff": { "type": "string" },
-                "initial_delay": { "$ref": "#/$defs/duration" }
-              }
-            }
-          }
+        "billing": { "$ref": "#/$defs/providerBilling" },
+        "credentials": { "$ref": "#/$defs/providerCredentials" },
+        "transport": { "$ref": "#/$defs/providerTransport" },
+        "cleanup_authorities": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/providerCleanupAuthority" },
+          "description": "Earlier connections that still own files at the provider. They are only used to delete these files."
+        },
+        "runtime_authorities": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "description": "Earlier connections that finish realtime sessions and video jobs which were started with them. They get no new work.",
+          "items": { "$ref": "#/$defs/providerRuntimeAuthority" }
         },
         "models": { "$ref": "#/$defs/providerModels" }
-      }
+      },
+      "allOf": [{ "if": { "not": { "properties": { "enabled": { "const": false } }, "required": ["enabled"] } }, "then": { "required": ["models"] } }]
     },
     "providerModels": {
       "type": "object",
@@ -380,49 +1271,229 @@
       "properties": {
         "use": {
           "type": "array",
-          "items": { "type": "string", "minLength": 1 }
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Models to serve. A model that the catalog lacks needs an override with a modality."
         },
         "overrides": {
           "type": "object",
-          "additionalProperties": { "$ref": "#/$defs/modelOverride" }
+          "propertyNames": { "minLength": 1 },
+          "additionalProperties": { "$ref": "#/$defs/modelOverride" },
+          "description": "Settings of single models that replace the values of the catalog. Without use, exactly these models are served."
         }
-      }
+      },
+      "anyOf": [{ "required": ["use"] }, { "properties": { "overrides": { "minProperties": 1 } }, "required": ["overrides"] }]
     },
     "modelOverride": {
       "type": "object",
-      "additionalProperties": true,
+      "additionalProperties": false,
       "properties": {
-        "modality": {
-          "enum": ["chat", "embed", "image", "video", "voice", "audio", "music", "notes", "podcast", "translation", "interpreting", "files", "batch"]
-        },
+        "modality": { "$ref": "#/$defs/modality", "description": "What the model does." },
         "capabilities": {
           "type": "array",
-          "items": { "type": "string" }
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/capability" },
+          "description": "What the model supports. Requests that need more are rejected."
         },
-        "context_window": { "type": "integer", "minimum": 0 },
-        "max_output_tokens": { "type": "integer", "minimum": 0 },
-        "output_formats": { "type": "array", "items": { "type": "string" } },
-        "voices": { "type": "array", "items": { "type": "string" } },
-        "formats": { "type": "array", "items": { "type": "string" } },
-        "session_ttl": { "$ref": "#/$defs/duration" }
+        "context_window": { "type": "integer", "minimum": 0, "description": "Tokens that the model can read and write in one request." },
+        "max_output_tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Tokens that the model can write in one request. production requires it for chat and audio models."
+        },
+        "output_formats": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Output formats that the model list reports."
+        },
+        "min_duration_ms": { "type": "integer", "minimum": 0, "description": "Shortest media in milliseconds that the model list reports." },
+        "max_duration_ms": { "type": "integer", "minimum": 0, "description": "Longest media in milliseconds that the model list reports." },
+        "sample_rates_hz": {
+          "type": "array",
+          "items": { "type": "integer", "minimum": 1 },
+          "description": "Sample rates that the model list reports."
+        },
+        "dimensions": { "type": "integer", "minimum": 0, "description": "Length of the vectors of an embedding model." },
+        "endpoint": { "$ref": "#/$defs/providerURL", "description": "Address that serves this model, when it is not the one of the provider." },
+        "max_duration": { "type": "integer", "minimum": 0, "description": "Longest video in seconds." },
+        "allowed_durations": {
+          "type": "array",
+          "items": { "type": "integer", "minimum": 1 },
+          "description": "Video lengths in seconds that callers can choose."
+        },
+        "aspect_ratios": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Aspect ratios that callers can choose." },
+        "resolutions": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Resolutions that callers can choose." },
+        "cancelable": { "type": "boolean", "description": "Whether callers can cancel a video job." },
+        "voices": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Voices that callers can choose. The first one is the default of audio sessions."
+        },
+        "formats": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Audio formats that callers can choose." },
+        "audio_pipeline": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "chat_model": { "type": "string", "description": "Chat model of an audio model that is put together from three models of the provider." },
+            "stt_model": { "type": "string", "description": "Transcription model of the pipeline." },
+            "tts_model": { "type": "string", "description": "Speech model of the pipeline." }
+          }
+        },
+        "realtime_session": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "transport": { "enum": ["bytedance_dialog", "openai_realtime"], "description": "Protocol of the realtime API of the provider." },
+            "auth": {
+              "enum": ["", "access_token", "api_key"],
+              "description": "Credential for bytedance_dialog: speech_api_key (api_key), or app_id with speech_access_token (access_token, the default)."
+            },
+            "url": { "$ref": "#/$defs/providerURL", "description": "Address of the realtime API, when it is not the built-in one." },
+            "model": { "type": "string", "description": "Name of the model in the realtime API. bytedance_dialog requires it." },
+            "resource_id": { "type": "string", "description": "Resource id for bytedance_dialog." },
+            "app_key": { "type": "string", "description": "App key for bytedance_dialog." }
+          }
+        },
+        "session_ttl": { "$ref": "#/$defs/duration", "description": "Longest realtime session. 0 means 10m." }
       }
     },
     "routing": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "fallbacks": { "type": "array" },
+        "fallbacks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["from", "to"],
+            "properties": {
+              "from": { "type": "string", "pattern": "^[^/]+/.+$", "description": "Model whose calls may fail." },
+              "to": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": { "type": "string", "pattern": "^[^/]+/.+$" },
+                "description": "Models to try instead, in this order."
+              }
+            }
+          }
+        },
         "aliases": {
           "type": "object",
-          "additionalProperties": { "type": "string" }
+          "propertyNames": { "minLength": 1 },
+          "additionalProperties": { "type": "string", "minLength": 1 },
+          "description": "Names that callers can use for a provider/model id."
         },
         "selectors": {
           "type": "object",
+          "propertyNames": { "minLength": 1 },
           "additionalProperties": {
             "type": "object",
-            "additionalProperties": true
+            "additionalProperties": false,
+            "required": ["modality"],
+            "properties": {
+              "modality": { "$ref": "#/$defs/modality", "description": "What the model must do." },
+              "capabilities": {
+                "type": "array",
+                "uniqueItems": true,
+                "items": { "$ref": "#/$defs/capability" },
+                "description": "What the model must support."
+              },
+              "providers": {
+                "$ref": "#/$defs/nonEmptyStrings",
+                "description": "Choose only among these providers, and an earlier one before a later one."
+              },
+              "exclude_providers": { "$ref": "#/$defs/nonEmptyStrings", "description": "Never choose one of these providers." },
+              "statuses": {
+                "type": "array",
+                "uniqueItems": true,
+                "items": { "enum": ["ga", "preview", "experimental"] },
+                "description": "Choose only models with one of these states in the catalog."
+              },
+              "verification_classes": {
+                "type": "array",
+                "uniqueItems": true,
+                "items": { "enum": ["strict", "opt_in", "skipped"] },
+                "description": "Choose only models of one of these verification classes in the catalog."
+              },
+              "prefer": {
+                "$ref": "#/$defs/nonEmptyStrings",
+                "description": "Models to choose first, in this order, as provider/model ids or aliases."
+              },
+              "cost_tier": { "enum": ["", "low", "balanced", "premium"], "description": "Prefer models of this price class." },
+              "latency_tier": { "enum": ["", "fast", "balanced", "best_quality"], "description": "Prefer models of this speed class." }
+            }
+          }
+        },
+        "policies": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "match": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "model": { "$ref": "#/$defs/modelPattern", "description": "Models that the policy applies to. Without it, all models." },
+                  "modality": { "$ref": "#/$defs/modality", "description": "Modality that the policy applies to. Without it, all modalities." }
+                }
+              },
+              "strategy": {
+                "enum": ["static", "round_robin", "least_latency", "cost_optimized", "adaptive"],
+                "description": "Order in which the requested model and its fallbacks are tried: as configured (static), in turns (round_robin), fastest or cheapest first (least_latency, cost_optimized), or by a mixture (adaptive)."
+              },
+              "weights": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "success": {
+                    "type": "number",
+                    "minimum": 0,
+                    "description": "Weight of the success rate in the adaptive strategy. If all weights are 0, they are 0.5, 0.3, and 0.2."
+                  },
+                  "latency": { "type": "number", "minimum": 0, "description": "Weight of the latency in the adaptive strategy." },
+                  "cost": { "type": "number", "minimum": 0, "description": "Weight of the price in the adaptive strategy." }
+                }
+              },
+              "hedge": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "delay_ms": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Time in milliseconds without an answer after which further models are asked as well. 0 switches hedging off."
+                  },
+                  "max_extra": { "type": "integer", "minimum": 0, "description": "Largest number of further models." }
+                }
+              }
+            }
           }
         }
+      }
+    },
+    "nonEmptyStrings": { "type": "array", "uniqueItems": true, "items": { "type": "string", "minLength": 1 } },
+    "fileS3": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "endpoint": {
+          "type": "string",
+          "description": "Address of the S3-compatible service, as host[:port] or as an http:// or https:// URL without a path."
+        },
+        "bucket": { "type": "string", "description": "Bucket that holds the files." },
+        "region": { "type": "string", "description": "Region of the bucket." },
+        "access_key_id": { "type": "string", "description": "Access key id." },
+        "secret_access_key": { "type": "string", "description": "Secret of the access key." },
+        "session_token": { "type": "string", "description": "Session token of a temporary access key." },
+        "use_ssl": { "type": "boolean", "description": "Connect with TLS. Must agree with the scheme of endpoint." },
+        "ca_file": { "type": "string", "description": "PEM file with certificate authorities to trust in addition to those of the system." },
+        "server_name": { "type": "string", "description": "Name in the certificate of the server, when it differs from the host in endpoint." },
+        "client_cert_file": { "type": "string", "description": "PEM file with the client certificate." },
+        "client_key_file": { "type": "string", "description": "PEM file with the private key of the client certificate." }
       }
     }
   }

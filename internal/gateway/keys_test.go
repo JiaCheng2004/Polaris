@@ -10,9 +10,7 @@ import (
 
 	"github.com/JiaCheng2004/Polaris/internal/config"
 	"github.com/JiaCheng2004/Polaris/internal/gateway/middleware"
-	"github.com/JiaCheng2004/Polaris/internal/provider"
 	"github.com/JiaCheng2004/Polaris/internal/store"
-	"github.com/JiaCheng2004/Polaris/internal/store/cache"
 )
 
 func TestMultiUserAuthAndAdminKeyLifecycle(t *testing.T) {
@@ -35,20 +33,10 @@ func TestMultiUserAuthAndAdminKeyLifecycle(t *testing.T) {
 		t.Fatalf("CreateAPIKey(admin) error = %v", err)
 	}
 
-	registry, _, err := provider.New(cfg)
-	if err != nil {
-		t.Fatalf("provider.New() error = %v", err)
-	}
-
-	engine, err := NewEngine(Dependencies{
-		Config:   cfg,
-		Store:    sqliteStore,
-		Cache:    cache.NewMemory(),
-		Registry: registry,
+	engine := newGateway(t, Dependencies{
+		Config:      cfg,
+		Persistence: NewEvaluationPersistence(sqliteStore),
 	})
-	if err != nil {
-		t.Fatalf("NewEngine() error = %v", err)
-	}
 
 	createBody := strings.NewReader(`{
 		"name":"service-key",
@@ -77,8 +65,8 @@ func TestMultiUserAuthAndAdminKeyLifecycle(t *testing.T) {
 	if created.ID == "" || created.Key == "" {
 		t.Fatalf("expected created id and key, got %#v", created)
 	}
-	if created.KeyPrefix != "polaris-" {
-		t.Fatalf("expected key_prefix polaris-, got %q", created.KeyPrefix)
+	if created.KeyPrefix != created.Key[:24] {
+		t.Fatalf("expected the beginning of %q, got key_prefix %q", created.Key, created.KeyPrefix)
 	}
 	if created.RateLimit != "100/min" {
 		t.Fatalf("expected default rate limit 100/min, got %q", created.RateLimit)
@@ -170,20 +158,10 @@ func TestMultiUserNonAdminCannotManageKeys(t *testing.T) {
 		t.Fatalf("CreateAPIKey(user) error = %v", err)
 	}
 
-	registry, _, err := provider.New(cfg)
-	if err != nil {
-		t.Fatalf("provider.New() error = %v", err)
-	}
-
-	engine, err := NewEngine(Dependencies{
-		Config:   cfg,
-		Store:    sqliteStore,
-		Cache:    cache.NewMemory(),
-		Registry: registry,
+	engine := newGateway(t, Dependencies{
+		Config:      cfg,
+		Persistence: NewEvaluationPersistence(sqliteStore),
 	})
-	if err != nil {
-		t.Fatalf("NewEngine() error = %v", err)
-	}
 
 	req := httptest.NewRequest(http.MethodGet, "/v1/keys", nil)
 	req.Header.Set("Authorization", "Bearer "+userRaw)
@@ -216,20 +194,10 @@ func TestMultiUserExpiredKeyRejected(t *testing.T) {
 		t.Fatalf("CreateAPIKey(expired) error = %v", err)
 	}
 
-	registry, _, err := provider.New(cfg)
-	if err != nil {
-		t.Fatalf("provider.New() error = %v", err)
-	}
-
-	engine, err := NewEngine(Dependencies{
-		Config:   cfg,
-		Store:    sqliteStore,
-		Cache:    cache.NewMemory(),
-		Registry: registry,
+	engine := newGateway(t, Dependencies{
+		Config:      cfg,
+		Persistence: NewEvaluationPersistence(sqliteStore),
 	})
-	if err != nil {
-		t.Fatalf("NewEngine() error = %v", err)
-	}
 
 	req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
 	req.Header.Set("Authorization", "Bearer "+expiredRaw)
@@ -255,21 +223,7 @@ func TestKeysEndpointsRejectStaticAuthRuntime(t *testing.T) {
 		},
 	}
 
-	sqliteStore := testSQLiteStore(t)
-	registry, _, err := provider.New(cfg)
-	if err != nil {
-		t.Fatalf("provider.New() error = %v", err)
-	}
-
-	engine, err := NewEngine(Dependencies{
-		Config:   cfg,
-		Store:    sqliteStore,
-		Cache:    cache.NewMemory(),
-		Registry: registry,
-	})
-	if err != nil {
-		t.Fatalf("NewEngine() error = %v", err)
-	}
+	engine := newGateway(t, Dependencies{Config: cfg})
 
 	req := httptest.NewRequest(http.MethodGet, "/v1/keys", nil)
 	req.Header.Set("Authorization", "Bearer static-secret")

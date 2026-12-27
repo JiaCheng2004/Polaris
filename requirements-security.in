@@ -1,0 +1,2 @@
+# Known vulnerabilities (make vulnerability-check). Lock file: scripts/ci/requirements.sh --write
+pip-audit==2.10.1

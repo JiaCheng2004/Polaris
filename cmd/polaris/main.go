@@ -1,36 +1,33 @@
+// Command polaris runs the gateway. It also has the commands around it: migrating the
+// database, creating projects, reporting on the configured models and asking a
+// running gateway whether it is ready.
+//
+//	main.go         flags, and which command they select
+//	commands.go     the commands besides serving
+//	bootstrap.go    the file that lets --bootstrap-project-admin be repeated
+//	serve.go        the gateway from start to shutdown
+//	maintenance.go  recurring work in the background
+//	stores.go       connections to the database and the cache
 package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
-	"net/http"
 	"os"
 	"os/signal"
 	"strings"
 	"syscall"
-	"time"
 
 	"github.com/JiaCheng2004/Polaris/internal/config"
-	"github.com/JiaCheng2004/Polaris/internal/console"
-	"github.com/JiaCheng2004/Polaris/internal/gateway"
-	"github.com/JiaCheng2004/Polaris/internal/gateway/drain"
-	"github.com/JiaCheng2004/Polaris/internal/gateway/metrics"
 	gwruntime "github.com/JiaCheng2004/Polaris/internal/gateway/runtime"
-	"github.com/JiaCheng2004/Polaris/internal/obs"
-	"github.com/JiaCheng2004/Polaris/internal/pricing"
-	"github.com/JiaCheng2004/Polaris/internal/provider"
-	"github.com/JiaCheng2004/Polaris/internal/provider/verification"
-	"github.com/JiaCheng2004/Polaris/internal/reliability"
-	"github.com/JiaCheng2004/Polaris/internal/store"
-	"github.com/JiaCheng2004/Polaris/internal/store/cache"
-	"github.com/JiaCheng2004/Polaris/internal/store/postgres"
-	"github.com/JiaCheng2004/Polaris/internal/store/sqlite"
-	"github.com/JiaCheng2004/Polaris/internal/tooling"
-	"github.com/JiaCheng2004/Polaris/internal/transport"
+	"github.com/gin-gonic/gin"
 )
 
+// The build sets these.
 var (
 	version   = "dev"
 	commit    = "unknown"
@@ -38,368 +35,130 @@ var (
 )
 
 func main() {
-	if err := run(); err != nil {
+	if _, chosen := os.LookupEnv(gin.EnvGinMode); !chosen {
+		gin.SetMode(gin.ReleaseMode)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	context.AfterFunc(ctx, stop) // so that a second signal ends the process at once
+	err := run(ctx, os.Args[1:], os.Stdout)
+	stop()
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "polaris: %v\n", err)
 		os.Exit(1)
 	}
 }
 
-func run() error {
-	configPath := flag.String("config", config.DefaultConfigPath(), "Path to polaris config")
-	port := flag.Int("port", 0, "Override listen port")
-	logLevel := flag.String("log-level", "", "Override log level")
-	migrate := flag.Bool("migrate", false, "Run configured store migrations and exit")
-	verifyModels := flag.Bool("verify-models", false, "Print configured model verification summary and exit")
-	verifyModelsJSON := flag.Bool("verify-models-json", false, "Print configured model verification summary as JSON and exit")
-	showVersion := flag.Bool("version", false, "Print version information and exit")
-	configLenient := flag.Bool("config-lenient", false, "Do not fail on unknown/misspelled config keys (forward-compat escape hatch)")
-	consoleUI := flag.Bool("console", false, "Serve the embedded admin console (only in a binary built with `make build-console`)")
-	consoleAddr := flag.String("console-addr", ":8081", "Listen address for the embedded console when --console is set")
-	flag.Parse()
-	if *showVersion {
-		if _, err := fmt.Fprintf(os.Stdout, "polaris %s (%s, built %s)\n", version, commit, buildDate); err != nil {
-			return err
-		}
-		return nil
-	}
-	if *migrate && (*verifyModels || *verifyModelsJSON) {
-		return fmt.Errorf("--migrate cannot be combined with model verification flags")
-	}
-	if (*verifyModels || *verifyModelsJSON) && strings.TrimSpace(os.Getenv("MINIMAX_BASE_URL")) == "" {
-		_ = os.Setenv("MINIMAX_BASE_URL", "https://api.minimax.io")
-	}
+// options are the settings of the command line.
+type options struct {
+	config string
+	load   config.LoadOptions
 
-	cfg, warnings, err := config.LoadWithOptions(*configPath, config.LoadOptions{Lenient: *configLenient})
-	if err != nil {
-		return err
-	}
-	config.ApplyRuntimeOverrides(cfg, config.RuntimeOverrides{
-		Port:     *port,
-		LogLevel: *logLevel,
-	})
-	if *verifyModels || *verifyModelsJSON {
-		return runVerificationReport(cfg, warnings, *verifyModelsJSON)
-	}
-	if *migrate {
-		return runMigrations(cfg, warnings)
-	}
+	console        bool
+	consoleAddress string
 
-	logger, level := newLogger(cfg)
-	slog.SetDefault(logger)
-
-	for _, warning := range warnings {
-		logger.Warn("config warning", "warning", warning)
-	}
-
-	appStore, err := bootstrapStore(cfg)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if err := appStore.Close(); err != nil {
-			logger.Warn("store close failed", "error", err)
-		}
-	}()
-
-	if err := appStore.Migrate(context.Background()); err != nil {
-		return err
-	}
-
-	appCache, err := bootstrapCache(cfg)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if err := appCache.Close(); err != nil {
-			logger.Warn("cache close failed", "error", err)
-		}
-	}()
-
-	registry, registryWarnings, err := provider.New(cfg)
-	if err != nil {
-		return err
-	}
-	for _, warning := range registryWarnings {
-		logger.Warn("registry warning", "warning", warning)
-	}
-
-	pricingCatalog, pricingWarnings, err := pricing.Load(cfg.Pricing.File)
-	if err != nil {
-		return fmt.Errorf("load pricing catalog: %w", err)
-	}
-	for _, warning := range pricingWarnings {
-		logger.Warn("pricing warning", "warning", warning)
-	}
-	pricingHolder := pricing.NewHolder(pricingCatalog)
-	runtimeHolder := gwruntime.NewHolderWithPricing(cfg, registry, pricingHolder)
-
-	// The metrics recorder and reliability manager are process-lifetime state
-	// shared by the engine and the manager (one prometheus registry). The manager
-	// observes every upstream attempt via the transport observer, so it must be
-	// registered before serving (the observer is consulted at request time, so
-	// registration order relative to provider.New does not matter).
-	metricsRecorder := metrics.NewRecorder()
-	reliabilityManager := reliability.NewManager(gwruntime.ReliabilityConfig(cfg), metricsRecorder)
-	transport.AddObserver(reliabilityManager.Observe)
-	defer reliabilityManager.Close()
-	streamDrainer := drain.NewRegistry()
-
-	requestLogger := store.NewAsyncRequestLogger(appStore, logger, store.NewLoggerConfig(cfg.Store.LogBufferSize, cfg.Store.LogFlushInterval))
-	requestLogger.SetMetrics(metricsRecorder)
-	defer func() {
-		if err := requestLogger.Close(context.Background()); err != nil {
-			logger.Warn("request logger close failed", "error", err)
-		}
-	}()
-	auditLogger := store.NewAsyncAuditLogger(appStore, logger, store.NewLoggerConfig(cfg.Store.LogBufferSize, cfg.Store.LogFlushInterval))
-	if auditLogger != nil {
-		auditLogger.SetMetrics(metricsRecorder)
-		defer func() {
-			if err := auditLogger.Close(context.Background()); err != nil {
-				logger.Warn("audit logger close failed", "error", err)
-			}
-		}()
-	}
-	toolRegistry := tooling.NewRegistry()
-	tracing, err := obs.Setup(context.Background(), cfg.Observability.Traces)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if err := tracing.Shutdown(context.Background()); err != nil {
-			logger.Warn("tracing shutdown failed", "error", err)
-		}
-	}()
-
-	reloader := gwruntime.NewReloader(*configPath, config.RuntimeOverrides{
-		Port:     *port,
-		LogLevel: *logLevel,
-		Lenient:  *configLenient,
-	}, runtimeHolder, logger, level)
-	reloader.SetReliability(reliabilityManager)
-	configWatcher, err := config.NewWatcher(*configPath, 250*time.Millisecond, func(trigger string) {
-		if err := reloader.Reload(); err != nil {
-			logger.Error("config reload failed", "trigger", trigger, "error", err)
-			return
-		}
-		logger.Info("config reloaded", "trigger", trigger)
-	}, func(err error) {
-		logger.Error("config watcher error", "error", err)
-	})
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if err := configWatcher.Close(); err != nil {
-			logger.Warn("config watcher close failed", "error", err)
-		}
-	}()
-
-	server, err := gateway.NewHTTPServer(gateway.Dependencies{
-		Config:        cfg,
-		Logger:        logger,
-		Store:         appStore,
-		Cache:         appCache,
-		Registry:      registry,
-		Runtime:       runtimeHolder,
-		Metrics:       metricsRecorder,
-		RequestLogger: requestLogger,
-		AuditLogger:   auditLogger,
-		ToolRegistry:  toolRegistry,
-		Reliability:   reliabilityManager,
-		StreamDrainer: streamDrainer,
-	})
-	if err != nil {
-		return err
-	}
-
-	go func() {
-		logger.Info("starting polaris", "addr", server.Addr)
-		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			logger.Error("server exited", "error", err)
-		}
-	}()
-
-	// Optional embedded admin console on its own listener (does not touch the API
-	// server's routes). Only available in a `console`-tagged build; the default
-	// binary carries no UI and points the operator at the standalone console.
-	var consoleServer *http.Server
-	if *consoleUI {
-		if h, ok := console.Handler(); ok {
-			consoleServer = &http.Server{Addr: *consoleAddr, Handler: h, ReadHeaderTimeout: 10 * time.Second}
-			go func() {
-				logger.Info("starting polaris console", "addr", *consoleAddr)
-				if err := consoleServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-					logger.Error("console server exited", "error", err)
-				}
-			}()
-		} else {
-			logger.Warn("--console requested but this build does not embed the console; run it standalone from web/console, or build with `make build-console` (see docs/CONSOLE.md)")
-		}
-	}
-
-	watcherCtx, stopWatcher := context.WithCancel(context.Background())
-	defer stopWatcher()
-
-	reloadSignals := make(chan os.Signal, 1)
-	signal.Notify(reloadSignals, syscall.SIGHUP)
-	defer signal.Stop(reloadSignals)
-	go configWatcher.Run(watcherCtx, reloadSignals)
-	go pricing.WatchFile(watcherCtx, pricingHolder, cfg.Pricing.File, time.Duration(cfg.Pricing.ReloadIntervalSeconds)*time.Second, logger)
-
-	stop := make(chan os.Signal, 1)
-	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
-	defer signal.Stop(stop)
-	<-stop
-
-	logger.Info("shutting down")
-	ctx, cancel := context.WithTimeout(context.Background(), cfg.Server.ShutdownTimeout)
-	defer cancel()
-
-	// Graceful drain (R6): (1) flip readiness so load balancers stop routing new
-	// traffic and give in-flight readiness checks a moment to observe it; (2) send
-	// close frames to live WebSocket streams and wait (bounded); (3) drain
-	// in-flight HTTP including SSE; (4) flush the loggers within the deadline (the
-	// deferred Close(Background) calls become no-ops via sync.Once).
-	streamDrainer.SetDraining()
-	sleepContext(ctx, readinessDrainDelay)
-	streamDrainer.Drain(ctx)
-	if err := server.Shutdown(ctx); err != nil {
-		logger.Warn("server shutdown returned an error", "error", err)
-	}
-	if consoleServer != nil {
-		if err := consoleServer.Shutdown(ctx); err != nil {
-			logger.Warn("console server shutdown returned an error", "error", err)
-		}
-	}
-	if err := requestLogger.Close(ctx); err != nil {
-		logger.Warn("request logger flush on shutdown incomplete", "error", err)
-	}
-	if auditLogger != nil {
-		if err := auditLogger.Close(ctx); err != nil {
-			logger.Warn("audit logger flush on shutdown incomplete", "error", err)
-		}
-	}
-	return nil
+	version         bool
+	healthcheck     bool
+	migrate         bool
+	verify          bool
+	verifyJSON      bool
+	bootstrap       bool
+	bootstrapFile   string
+	bootstrapNaming bootstrapNaming
 }
 
-const readinessDrainDelay = 500 * time.Millisecond
-
-func sleepContext(ctx context.Context, d time.Duration) {
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-t.C:
-	case <-ctx.Done():
-	}
+// serves reports whether no other command is selected.
+func (o options) serves() bool {
+	return !o.version && !o.healthcheck && !o.migrate && !o.verify && !o.verifyJSON && !o.bootstrap
 }
 
-func runVerificationReport(cfg *config.Config, warnings []string, jsonOutput bool) error {
-	registry, registryWarnings, err := provider.New(cfg)
+// parseOptions reads the command line. It ends the process if a flag is unknown or has a
+// malformed value.
+func parseOptions(arguments []string) (options, error) {
+	var o options
+	flags := flag.NewFlagSet("polaris", flag.ExitOnError)
+	flags.StringVar(&o.config, "config", config.DefaultConfigPath(), "configuration file")
+	flags.IntVar(&o.load.Port, "port", 0, "port to listen on, instead of the configured one")
+	flags.StringVar(&o.load.LogLevel, "log-level", "", "debug, info, warn or error, instead of the configured level")
+	flags.BoolVar(&o.load.Lenient, "config-lenient", false, "only warn about unknown settings, for a file that was written for a newer version")
+	flags.BoolVar(&o.console, "console", false, "also serve the administrative console, in a binary that contains it (make build-console)")
+	flags.StringVar(&o.consoleAddress, "console-addr", ":8081", "address of the console")
+
+	flags.BoolVar(&o.version, "version", false, "print the version and exit")
+	flags.BoolVar(&o.healthcheck, "healthcheck", false, "ask the gateway that runs with this configuration whether it is ready, and exit")
+	flags.BoolVar(&o.migrate, "migrate", false, "bring the database schema up to date and exit")
+	flags.BoolVar(&o.verify, "verify-models", false, "report how well the configured models are verified, and exit")
+	flags.BoolVar(&o.verifyJSON, "verify-models-json", false, "like --verify-models, as JSON")
+	flags.BoolVar(&o.bootstrap, "bootstrap-project-admin", false, "create a project of a production database, with an administrator and its API key, and exit")
+	flags.StringVar(&o.bootstrapFile, "bootstrap-output", "", "file for the new API key; with the same file --bootstrap-project-admin can be repeated")
+	naming := &o.bootstrapNaming
+	flags.StringVar(&naming.OrganizationSlug, "organization-slug", "default", "organization of the new project; it is created if necessary")
+	flags.StringVar(&naming.OrganizationName, "organization-name", "Default organization", "display name of the organization")
+	flags.StringVar(&naming.ProjectSlug, "project-slug", "default", "new project; one that exists already gets another administrator")
+	flags.StringVar(&naming.ProjectName, "project-name", "Default project", "display name of the project")
+	flags.StringVar(&naming.PrincipalName, "principal-name", "Project administrator", "display name of the administrator, a service account")
+	if err := flags.Parse(arguments); err != nil {
+		return options{}, err
+	}
+
+	if flags.NArg() > 0 {
+		return options{}, fmt.Errorf("unexpected argument %q: commands are flags, for example --migrate", flags.Arg(0))
+	}
+	selected := 0
+	for _, command := range []bool{o.healthcheck, o.migrate, o.verify || o.verifyJSON, o.bootstrap} {
+		if command {
+			selected++
+		}
+	}
+	if selected > 1 {
+		return options{}, errors.New("--healthcheck, --migrate, --verify-models and --bootstrap-project-admin cannot be combined")
+	}
+	return o, nil
+}
+
+// run executes the command that the arguments select. Without one it serves until ctx ends.
+func run(ctx context.Context, arguments []string, output io.Writer) error {
+	o, err := parseOptions(arguments)
 	if err != nil {
 		return err
 	}
-
-	report, err := verification.BuildReport(cfg, registry, append(warnings, filterVerificationWarnings(registryWarnings)...))
+	switch {
+	case o.version:
+		_, err := fmt.Fprintf(output, "polaris %s (%s, built %s)\n", version, commit, buildDate)
+		return err
+	case o.serves():
+		return serve(ctx, o, output)
+	}
+	cfg, warnings, err := config.LoadWithOptions(o.config, o.load)
 	if err != nil {
 		return err
 	}
-
-	if jsonOutput {
-		data, err := report.JSON()
-		if err != nil {
-			return err
-		}
-		if _, err := fmt.Fprintln(os.Stdout, string(data)); err != nil {
-			return err
-		}
-	} else {
-		if _, err := fmt.Fprint(os.Stdout, report.Text()); err != nil {
-			return err
-		}
+	switch {
+	case o.healthcheck:
+		return checkHealth(ctx, cfg)
+	case o.verify, o.verifyJSON:
+		return reportModels(cfg, warnings, o.verifyJSON, output)
 	}
-
-	if !report.Valid() {
-		return fmt.Errorf("configured model verification failed")
+	logger, _ := startLog(cfg.Observability.Logging, warnings, output)
+	if o.migrate {
+		return migrateDatabase(ctx, cfg, logger)
 	}
-	return nil
+	return bootstrapProject(ctx, cfg, o.bootstrapNaming, o.bootstrapFile, logger)
 }
 
-func runMigrations(cfg *config.Config, warnings []string) error {
-	logger, _ := newLogger(cfg)
-	slog.SetDefault(logger)
-
-	for _, warning := range warnings {
-		logger.Warn("config warning", "warning", warning)
-	}
-
-	appStore, err := bootstrapStore(cfg)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if err := appStore.Close(); err != nil {
-			logger.Warn("store close failed", "error", err)
-		}
-	}()
-
-	ctx := context.Background()
-	if err := appStore.Migrate(ctx); err != nil {
-		return fmt.Errorf("run store migrations: %w", err)
-	}
-	if err := appStore.Ping(ctx); err != nil {
-		return fmt.Errorf("ping store after migration: %w", err)
-	}
-
-	logger.Info("store migrations completed", "driver", cfg.Store.Driver)
-	return nil
-}
-
-func filterVerificationWarnings(warnings []string) []string {
-	filtered := make([]string, 0, len(warnings))
-	for _, warning := range warnings {
-		if strings.HasPrefix(warning, "alias ") && strings.Contains(warning, " points to unavailable model ") {
-			continue
-		}
-		if strings.HasPrefix(warning, "selector ") && strings.Contains(warning, " did not match any enabled model") {
-			continue
-		}
-		filtered = append(filtered, warning)
-	}
-	return filtered
-}
-
-func bootstrapStore(cfg *config.Config) (store.Store, error) {
-	switch cfg.Store.Driver {
-	case "sqlite":
-		return sqlite.New(cfg.Store)
-	case "postgres":
-		return postgres.New(cfg.Store)
-	default:
-		return nil, fmt.Errorf("store driver %q is not implemented in this runtime kernel", cfg.Store.Driver)
-	}
-}
-
-func bootstrapCache(cfg *config.Config) (cache.Cache, error) {
-	switch cfg.Cache.Driver {
-	case "memory":
-		return cache.NewMemory(), nil
-	case "redis":
-		return cache.NewRedis(cfg.Cache.URL)
-	default:
-		return nil, fmt.Errorf("cache driver %q is not implemented in this runtime kernel", cfg.Cache.Driver)
-	}
-}
-
-func newLogger(cfg *config.Config) (*slog.Logger, *slog.LevelVar) {
+// startLog sets up the log of the process, whose first entries are the warnings about the
+// configuration. It also returns the level, which a reload can change.
+func startLog(cfg config.LoggingConfig, warnings []string, output io.Writer) (*slog.Logger, *slog.LevelVar) {
 	level := new(slog.LevelVar)
-	gwruntime.ApplyLogLevel(level, cfg.Observability.Logging.Level)
-
-	options := &slog.HandlerOptions{Level: level}
-	switch strings.ToLower(cfg.Observability.Logging.Format) {
-	case "text":
-		return slog.New(slog.NewTextHandler(os.Stdout, options)), level
-	default:
-		return slog.New(slog.NewJSONHandler(os.Stdout, options)), level
+	level.Set(gwruntime.LogLevel(cfg.Level))
+	settings := &slog.HandlerOptions{Level: level}
+	var handler slog.Handler = slog.NewJSONHandler(output, settings)
+	if strings.EqualFold(cfg.Format, "text") {
+		handler = slog.NewTextHandler(output, settings)
 	}
+	logger := slog.New(handler)
+	slog.SetDefault(logger)
+	for _, warning := range warnings {
+		logger.Warn("config warning", "warning", warning)
+	}
+	return logger, level
 }

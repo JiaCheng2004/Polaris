@@ -1,79 +1,97 @@
-# Adding a Provider
+# Adding a provider
 
-This guide is the implementation checklist for adding a provider to Polaris without weakening the gateway contract.
+Polaris supports operations, not providers: "chat with this API" is something that can be
+reviewed, tested, and verified. Propose one at a time.
 
-## Decision Rules
+## Before you write code
 
-- Add providers only when there is a real adapter, config entry, catalog metadata, tests, and documentation.
-- Keep provider code isolated in `internal/provider/<name>/`.
-- Preserve provider-native model IDs internally; use aliases only at the Polaris routing layer.
-- Build on the shared transport + adapter kit (below) before writing new transport code; most providers are a thin config over an existing compatibility base.
-- Do not add public endpoints for provider-specific features unless the shared Polaris contract needs that capability.
+- The function is in the [product scope](./PRODUCT_SCOPE.md), and an existing route can
+  express it. There are no routes for a single provider.
+- You have read the current documentation of the provider: addresses, authentication,
+  limits, the format of streams and errors, and what it charges for. Keep the links. The
+  catalog and the price table name them.
 
-## Required Implementation Steps
+## With OpenAI's chat format
 
-1. Create `internal/provider/<name>/client.go` — construct a `transport.Client` (see the kit below) with the provider's base URL, auth strategy, and error translator. Do not hand-roll HTTP, retries, or SSE.
-2. Add one file per supported modality, such as `chat.go`, `embed.go`, `image.go`, `video.go`, `voice.go`, or `music.go`.
-3. Implement only the relevant `internal/modality` interfaces.
-4. Add `internal/provider/registry_<name>.go` with an `init()` call to `registerProviderFamilyRegistrar("<name>", register<Name>Provider)`.
-5. Add the provider model metadata to `internal/provider/catalog/models.yaml`.
-6. Add `config/providers/<name>.yaml` with environment-variable credential references and model `use` entries.
-7. Add the provider import to the appropriate root config through `config/polaris.example.yaml` or a targeted smoke config.
-8. Update `docs/PROVIDERS.md` with auth, supported modalities, endpoint notes, and known limitations.
-9. Update `docs/API_REFERENCE.md` and `spec/openapi/polaris.v1.yaml` only if a public Polaris endpoint or wire contract changes.
-10. Add unit tests with `httptest.NewServer`; provider tests must not call real upstream APIs.
-11. Add live-smoke cases only when credentials, quotas, and plan access can prove the path.
-
-## Registration Pattern
-
-Provider registration is compile-time modular. Each provider owns its registrar:
+If the API follows Chat Completions, the adapter is one entry in
+`internal/provider/compatible/providers.go`:
 
 ```go
-func init() {
-    registerProviderFamilyRegistrar("example", registerExampleProvider)
-}
+{Slug: "example", Name: "Example", BaseURL: "https://api.example.com/v1"},
 ```
 
-The central registry validates duplicates and exposes a sorted supported-provider list. Do not edit the registry factory map directly; there is no central map to extend.
+| Member | Set it if |
+| --- | --- |
+| `Efforts` | the API knows only some levels of reasoning. Others become the nearest one below. |
+| `NoReasoning` | the API accepts the effort `none` |
+| `AdjustRequest` | requests have to be different in some way, with a link to the documentation |
+| `Embeddings` | the API also has OpenAI's embeddings |
 
-## The transport + adapter kit
+Name a model for `providers_test.go` beside it, which tests every entry in the same way.
 
-Provider code is thin because the hard parts are shared. Build on these, in order of preference:
+## With an API of its own
 
-- **`internal/transport`** — the single outbound HTTP core. One `transport.Client` gives you jittered exponential backoff, `Retry-After` honoring, per-attempt timeouts, a reusable SSE decoder, an outbound SSRF-safe client, and pluggable auth strategies (bearer, header map, `x-api-key`+version, SigV4, OAuth token source). No provider hand-rolls HTTP, retries, or streaming.
-- **`internal/provider/openaicompat` and `internal/provider/anthropiccompat`** — the two compatibility bases, both reparented onto `transport`. If the upstream speaks the OpenAI or Anthropic wire format (most do), your provider is a thin config over one of these: a base URL, an auth decorator, an error translator, and optional per-request tweaks (extra headers, a request translator, thinking / hosted-tool options).
-- **`internal/provider/core`** — shared adapter helpers (model-name normalization, content and tool-choice translation, safe numeric conversions) reused across adapters and the verification package.
+1. Create the package `internal/provider/<name>`. For everything that it serves, it has one
+   type for an interface of `internal/modality`, such as `ChatAdapter` or `EmbedAdapter`.
+2. Connect it in `internal/provider/families.go`.
 
-**The thin-provider pattern.** A provider whose wire format already matches a base is a few lines: its `registry_<name>.go` constructs the client and registers models against the shared base. For example, `deepseek`:
+The package may use `internal/modality`, `internal/apierror`, `internal/transport`, and what
+is in `internal/provider/common`. It must not import the gateway, and `make lint` checks
+that. These rules keep adapters predictable:
 
-```go
-func registerDeepSeekProvider(registry *Registry, warnings *[]string, name string, cfg config.ProviderConfig) {
-    client := deepseek.NewClient(cfg) // wraps openaicompat, which is built on transport
-    registerChatOnlyModels(registry, warnings, name, cfg.Models, func(modelID string) modality.ChatAdapter {
-        return deepseek.NewChatAdapter(client, modelID)
-    })
-}
-```
+- **Requests** go through a client of `internal/transport`. It limits sizes and times, does
+  not follow redirects, counts attempts, and keeps credentials out of errors and logs.
+- **Refuse what the API cannot do** before the call, with
+  `apierror.InvalidRequest("<field>_not_supported", …)`. Never drop something silently.
+- **Errors** of the provider go through `apierror.ProviderAPIError`, which decides what a
+  client may see and whether a fallback may answer. An answer that makes no sense is
+  `apierror.InvalidResponse`.
+- **Usage** is what the provider reports: `prompt_tokens` with everything read from a cache,
+  `completion_tokens` with reasoning. Without a report, leave it empty and do not guess.
+- **IDs** are those of the provider. If it has none for an answer, leave it empty, and the
+  gateway makes one. If it has none for a function call, take `chattools.NewCallID()`.
+- **Finish reasons** are `stop`, `length`, `tool_calls`, and `content_filter`. Pass an unknown
+  one on as it is: the gateway then treats the answer as incomplete.
+- **Streams** end when the context ends, and close the body. An error on the way is the
+  last chunk. Only the first piece of a function call has its ID and name.
+- **State** that your provider needs back with a function call, such as encrypted
+  reasoning, belongs in the call's `ExtraContent`, below the name of the provider. Clients
+  send it back, maybe to another provider, so ignore what you do not know.
+- **Repeats:** set `transport.WithRetryable()` only for calls that may take effect twice.
+- **Files:** `Materialize` returns the handle also beside an error if the provider has stored
+  the file. Otherwise nobody would delete it.
 
-Reach for a hand-written adapter only when the upstream wire format is genuinely different (Google Gemini, Volcengine Ark, ElevenLabs). Even then the client builds on `transport` and reuses `core` helpers, and provider packages never import `internal/gateway` (enforced by `make check-layering`).
+## What belongs to it
 
-## Test Requirements
+The tests tell you about most of what is missing.
 
-- Adapter unit tests must prove request translation, auth headers, provider errors, and response normalization.
-- Streaming adapters must test chunk parsing and provider error events.
-- Async adapters must test submit, poll, content, cancellation, and missing-job behavior when supported.
-- Config tests must prove the provider config loads through `make config-check`.
-- Contract tests must pass when public routes or errors are touched.
+| File | Content |
+| --- | --- |
+| `internal/provider/catalog/models.yaml` | the models with their abilities and limits, the page that says so, and the day on which you read it |
+| `internal/pricing/data/<name>.yaml` | the [prices](./PRICING.md), with their page |
+| `config/providers/<name>.yaml` | connection and models. Import it in `config/polaris.example.yaml` and `config/polaris.live-smoke.yaml`, and give its models an alias in `config/routing/live-smoke.yaml`. |
+| `.env.example`, `deployments/providers.env` | the names of its variables |
+| `config/provider-manifests/<name>.manifest.json` | its operations, [quarantined](./PROVIDERS.md#runtime-gate). Count them in `internal/provider/manifest/loader_test.go`. |
+| `docs/PROVIDERS.md` | a line in the table, and whatever is good to know |
+| `CHANGELOG.md` | what users can do now |
 
-## Validation Commands
+## Tests
+
+Adapters are tested against an `httptest.Server`, never against the real API. Look at the
+tests of another provider and cover
+
+- the exact request: method, path, headers, and body,
+- answers and streams, also cut into small pieces,
+- answers that are malformed, cut off, empty, or too large,
+- error statuses, errors inside a 200, `Retry-After`, and a caller who hangs up,
+- every ability that the catalog or the manifest names.
+
+Then try the real API with your own key:
 
 ```bash
-make fmt-check
-make lint
-make config-check
-make contract-check
-make security-check
-make test
+POLARIS_LIVE_SMOKE_PROVIDER_EXAMPLE=1 make live-smoke
 ```
 
-Use `make live-smoke` only when provider credentials, quota, and plan access are available.
+> [!NOTE]
+> Passing this does not make an operation certified.
+> [Provider validation](./PROVIDER_VALIDATION.md) says what does.

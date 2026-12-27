@@ -1,0 +1,7 @@
+version: 1
+models:
+  nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b:
+    source: https://docs.api.nvidia.com/nim/docs/product
+    effective_from: 2026-12-23
+    notes: NVIDIA's hosted endpoints are free for members of its Developer Program, for prototyping only. Production needs NVIDIA AI Enterprise.
+    pricing: { input_per_mtok: 0, output_per_mtok: 0 }

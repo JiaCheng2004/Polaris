@@ -1,7 +1,17 @@
+// Package middleware holds what every request passes through before its handler:
+// request IDs, the configuration snapshot, tracing, logging, metrics, recovery,
+// CORS, load shedding, body limits, authentication, rate limits, budgets, usage
+// records and idempotency. Handlers read what it found out through the functions
+// on the gin context.
 package middleware
 
 import (
+	"cmp"
+	"strings"
+
+	"github.com/JiaCheng2004/Polaris/internal/execution"
 	gwruntime "github.com/JiaCheng2004/Polaris/internal/gateway/runtime"
+	"github.com/JiaCheng2004/Polaris/internal/identity"
 	"github.com/JiaCheng2004/Polaris/internal/modality"
 	"github.com/gin-gonic/gin"
 )
@@ -15,7 +25,10 @@ const (
 )
 
 type AuthContext struct {
+	OrganizationID     string
 	ProjectID          string
+	PrincipalID        string
+	PrincipalKind      identity.PrincipalKind
 	VirtualKeyID       string
 	KeyID              string
 	OwnerID            string
@@ -32,16 +45,30 @@ type AuthContext struct {
 	IsAdmin            bool
 	Mode               string
 	TokenSource        string
+	Actions            []identity.Action
+	Roles              []string
 }
 
+// DefaultProject is the project of evaluation keys that belong to nobody.
+const DefaultProject = "legacy-default"
+
+// FileProject returns the project that owns the files of the caller. In evaluation,
+// keys need not belong to a project.
+func (auth AuthContext) FileProject() string {
+	return cmp.Or(strings.TrimSpace(auth.ProjectID), strings.TrimSpace(auth.OwnerID), DefaultProject)
+}
+
+// RequestOutcome is what a request did, for metrics, logs, traces and billing.
 type RequestOutcome struct {
 	Model              string
 	Provider           string
 	Modality           modality.Modality
 	InterfaceFamily    string
 	TokenSource        modality.TokenCountSource
+	UsageComplete      bool
 	CacheStatus        string
 	FallbackModel      string
+	FallbackProvider   string
 	Toolset            string
 	MCPBinding         string
 	StatusCode         int
@@ -59,14 +86,37 @@ type RequestOutcome struct {
 	ReasoningTokens    int
 	InputImageTokens   int
 	OutputImageTokens  int
+	InputAudioTokens   int
+	OutputAudioTokens  int
+	CachedAudioTokens  int
 	AudioSeconds       float64
+	OutputAudioSeconds float64
 	VideoSeconds       float64
+	VideoResolution    string
+	VideoWithAudio     bool
 	Characters         int
 	Images             int
-	UnitCounts         map[string]int
 	FinishReasons      []string
-	RouteStrategy      string
 	Hedged             bool
+	// Exposure is the worst that the request can have set off at providers. If nobody
+	// says so, one of them may charge for it.
+	Exposure execution.Exposure
+}
+
+// SetUsage takes over the token counts of a provider. Complete says that they cover
+// all that providers can charge for the request, without which the hard budget
+// charges the whole reservation.
+func (outcome *RequestOutcome) SetUsage(usage modality.Usage, complete bool) {
+	usage = usage.Normalized()
+	outcome.TokenSource = usage.Source
+	outcome.UsageComplete = complete && usage.Source == modality.TokenCountSourceProviderReported
+	outcome.PromptTokens = usage.PromptTokens
+	outcome.CompletionTokens = usage.CompletionTokens
+	outcome.TotalTokens = usage.TotalTokens
+	outcome.CachedInputTokens = usage.CachedInputTokens
+	outcome.CacheWrite5mTokens = usage.CacheWrite5mTokens
+	outcome.CacheWrite1hTokens = usage.CacheWrite1hTokens
+	outcome.ReasoningTokens = usage.ReasoningTokens
 }
 
 func SetAuthContext(c *gin.Context, auth AuthContext) {
@@ -112,6 +162,18 @@ func GetTraceID(c *gin.Context) string {
 }
 
 func SetRequestOutcome(c *gin.Context, outcome RequestOutcome) {
+	if c != nil && (outcome.Tier == "" || outcome.Deployment == "") {
+		if snapshot, ok := GetRuntimeSnapshot(c); ok && snapshot != nil {
+			if providerConfig, exists := snapshot.Config.Providers[outcome.Provider]; exists {
+				if outcome.Tier == "" {
+					outcome.Tier = providerConfig.PricingTier
+				}
+				if outcome.Deployment == "" {
+					outcome.Deployment = providerConfig.PricingDeployment
+				}
+			}
+		}
+	}
 	c.Set(outcomeKey, outcome)
 }
 

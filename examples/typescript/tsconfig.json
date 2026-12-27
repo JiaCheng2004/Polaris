@@ -1,0 +1,13 @@
+{
+  "extends": "../../sdk/typescript/tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "rootDir": "../..",
+    "paths": {
+      "@jiacheng2004/polaris": ["../../sdk/typescript/src/index.ts"]
+    },
+    "typeRoots": ["../../sdk/typescript/node_modules/@types"],
+    "types": ["node"]
+  },
+  "include": ["*.ts"]
+}

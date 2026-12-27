@@ -107,8 +107,8 @@ func encodeDialogAudioFrame(eventID uint32, sessionID string, audio []byte) ([]b
 func encodeDialogFrame(frame dialogFrame) ([]byte, error) {
 	var buf bytes.Buffer
 	buf.WriteByte(byte(dialogProtocolVersion<<4 | dialogHeaderSize))
-	buf.WriteByte(byte(frame.MessageType<<4 | (frame.Flags & 0x0F)))
-	buf.WriteByte(byte((frame.Serialization << 4) | (frame.Compression & 0x0F)))
+	buf.WriteByte(frame.MessageType<<4 | (frame.Flags & 0x0F))
+	buf.WriteByte((frame.Serialization << 4) | (frame.Compression & 0x0F))
 	buf.WriteByte(0)
 
 	if frame.Code != nil {
@@ -273,7 +273,7 @@ func writeUint32(buf *bytes.Buffer, value uint32) {
 }
 
 func writeInt32(buf *bytes.Buffer, value int32) {
-	writeUint32(buf, safeconv.Uint32FromInt32Bits(value))
+	_ = binary.Write(buf, binary.BigEndian, value) // a buffer does not fail
 }
 
 func readUint32(reader *bytes.Reader) (uint32, error) {
@@ -285,11 +285,11 @@ func readUint32(reader *bytes.Reader) (uint32, error) {
 }
 
 func readInt32(reader *bytes.Reader) (int32, error) {
-	value, err := readUint32(reader)
-	if err != nil {
-		return 0, err
+	var value int32
+	if err := binary.Read(reader, binary.BigEndian, &value); err != nil {
+		return 0, fmt.Errorf("read int32: %w", err)
 	}
-	return safeconv.Int32FromUint32Bits(value), nil
+	return value, nil
 }
 
 func readSizedString(reader *bytes.Reader) (string, error) {
@@ -338,9 +338,12 @@ func gunzipBytes(payload []byte) ([]byte, error) {
 	defer func() {
 		_ = reader.Close()
 	}()
-	raw, err := io.ReadAll(reader)
+	raw, err := io.ReadAll(io.LimitReader(reader, maxProviderWebSocketMessageBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("read realtime dialogue gzip payload: %w", err)
+	}
+	if int64(len(raw)) > maxProviderWebSocketMessageBytes {
+		return nil, fmt.Errorf("realtime dialogue gzip payload exceeds %d bytes after decompression", maxProviderWebSocketMessageBytes)
 	}
 	return raw, nil
 }

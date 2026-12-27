@@ -1,131 +1,187 @@
-# Release Runbook — v1.0.0
+# Release runbook
 
-This runbook covers the **irreversible and outward-facing** launch steps. Every
-file/config the automated pipeline needs (Apache-2.0 `LICENSE`, `NOTICE`,
-`.goreleaser.yaml`, `release.yml`, `scorecard.yml`, version renumber) is already
-committed on `overhaul/v1`. The steps below are performed by a human maintainer,
-in order. Do not skip the audit gate.
+A signed tag starts a release. The workflow `.github/workflows/release.yml` tests the
+tagged commit and publishes:
 
-## 0. Preconditions
+- archives with the program for Linux, macOS, and Windows, with lists of their contents
+  (SBOMs in the formats SPDX and CycloneDX);
+- the container image `ghcr.io/jiacheng2004/polaris` for `linux/amd64` and `linux/arm64`;
+- the TypeScript client `@jiacheng2004/polaris` on npm.
 
-- `overhaul/v1` is green: `make release-check` passes locally and in CI.
-- You have push rights, GitHub Releases permission, npm publish rights (for the
-  TypeScript SDK), and provider API keys for the live smoke test.
+The Go client needs nothing more than the tag.
 
-## 1. License & authorship audit (hard gate)
+No passwords or tokens are stored for this. The workflow proves its identity to npm and to
+the signature service Sigstore.
 
-```bash
-make license-check   # go-licenses v2: every dep must be Apache-compatible
-make reuse-check     # REUSE 3.3 (SPDX) compliance across the tree
-go run github.com/google/go-licenses/v2@latest report ./cmd/polaris ./pkg/client > /tmp/licenses.txt
-```
+## Before the first release
 
-- `make license-check` fails on any reciprocal (GPL/AGPL/LGPL) dependency; the
-  current tree is all Apache/MIT/BSD. Review `/tmp/licenses.txt` for the full
-  inventory that seeds `NOTICE`.
-- Verify embedded-asset provenance: `internal/provider/catalog/models.yaml`,
-  `internal/pricing/data/*.yaml`, and the astpb generated types (declared in
-  `NOTICE` + `REUSE.toml`).
-- Confirm sole authorship of all commits (the relicense prerequisite).
+Do this once.
 
-**If the audit fails, stop.** Reconcile findings into `NOTICE`/`REUSE.toml` or
-remove the offending dependency before proceeding. The relicense is only sound
-once this passes.
+### npm
 
-## 2. Hygiene sweep
+You need an account with two-factor authentication that owns the scope `jiacheng2004`:
+either this is its user name, or it has a free
+[organization](https://docs.npmjs.com/creating-an-organization) of this name.
+
+npm lets a workflow publish only packages that exist already. Create the package with an
+empty version:
 
 ```bash
-git grep -iE "phase [0-9]"   # must be empty over tracked files (excl. spec/phase_*)
-git grep -in "AGPL"          # must be empty
-git ls-files | grep -E "BLUEPRINT.md|AGENTS.md|CLAUDE.md|spec/phase_" # dropped in step 3
+cd "$(mktemp -d)"
+echo '{"name": "@jiacheng2004/polaris", "version": "0.0.0", "license": "Apache-2.0"}' >package.json
+npm login
+npm publish --access public
 ```
 
-## 3. Fresh curated history
+Then allow the workflow to publish it. This needs npm 11.15 or later:
 
 ```bash
-scripts/build-launch-history.sh          # builds a local orphan `v1` (16 commits)
-git log --oneline v1                      # inspect the curated narrative
-git checkout v1 && go build ./... && go test -race ./...   # verify the tree
+npx npm@latest trust github @jiacheng2004/polaris --repo JiaCheng2004/Polaris \
+  --file release.yml --env release --allow-publish
 ```
 
-The script drops `spec/phase_*` and `docs/internal/` (BLUEPRINT/AGENTS/CLAUDE are already gitignored),
-lays down 16 Conventional Commits along the dependency layering, and self-checks
-that the final tree is byte-identical to `overhaul/v1` minus the dropped files.
-It never pushes. No AI attribution appears in any message or trailer.
+> [!WARNING]
+> Do this **at most two days before the release**. npm drops a new permission that is not
+> used within that time.
 
-- Archive the full original history to a **private mirror** before any force-push.
-- Force-push `v1` as the new `main`; set it as the default branch; delete stale
-  branches (`dev`, `overhaul/v1`).
+### GitHub
 
-## 4. Tag & release
+- **Environment `release`**, only for tags `v*`, with a required reviewer. GitHub asks for
+  an approval before each of the four jobs that publish something. Do not prevent
+  self-reviews as long as there is only one maintainer.
+- **Tags `v*`:** a ruleset that lets only maintainers create them, and nobody change or
+  delete them.
+- **Releases:** switch on immutable releases.
+- **Branch `main`:** changes only through pull requests, with a review by a code owner. The
+  jobs of the workflows CI, CodeQL, and Dependency Review have to pass. No force pushes.
+- **Actions:** read-only permissions by default. The workflows ask for what they need.
+- **Pages:** GitHub Actions as the source, for the documentation.
+- **Private vulnerability reporting** and **Discussions**, which
+  [`SECURITY.md`](https://github.com/JiaCheng2004/Polaris/blob/main/SECURITY.md) and
+  [`SUPPORT.md`](https://github.com/JiaCheng2004/Polaris/blob/main/SUPPORT.md) refer to.
+- **Your account** needs the key with which you sign tags, so that GitHub can verify them.
+
+> [!IMPORTANT]
+> GitHub makes the package of a new image private. Therefore the last job of the first release
+> stops. Make the package public in its settings, which cannot be undone, and run the failed
+> job again.
+
+## Prepare a release
+
+1. Choose the version. Before 1.0, a breaking change needs a new minor version.
+2. Write this version into `package.json` and `package-lock.json` of `sdk/typescript` and
+   `web/console`, into both contracts in `spec`, and into the commands of `README.md` and
+   `README.zh-CN.md` that install Polaris. A test compares them.
+3. Give the section `Unreleased` of `CHANGELOG.md` the version and the date as its title. It
+   becomes the text of the release. It has to say what breaks, how to migrate, and whether
+   the earlier version may keep running while the database is migrated.
+4. Run the [live checks](./PROVIDER_VALIDATION.md) with your credentials, and record the
+   evidence. For functions without evidence from any provider, say so in the
+   [project status](./PROJECT_STATUS.md) and in the changelog.
+5. Run the [load checks](./LOAD_TESTING.md) if the way of a request has changed.
+6. Run `make verify` in a fresh clone, merge the changes into `main`, and wait until its
+   workflows have passed.
+
+Applied migrations never change. A correction is a new migration.
+
+## Publish
 
 ```bash
-# Signed annotated tag — GitHub verifies GPG/SSH signatures (configure signing first).
-git tag -s v1.0.0 -m "Polaris v1.0.0"
-git push origin v1.0.0        # triggers release.yml -> goreleaser
+git switch main
+git pull --ff-only
+git tag --sign v0.1.0 --message "Polaris v0.1.0"
+git push origin v0.1.0
 ```
 
-`release.yml` runs `make release-check` then `goreleaser release --clean`,
-producing multi-arch binaries + `checksums.txt` + **both SPDX and CycloneDX
-SBOMs** + **cosign keyless signatures**, and then attaches a **SLSA build
-provenance attestation** (`actions/attest-build-provenance`) — all attached to
-the GitHub Release. `publish-image.yml` fires on the same tag for the signed,
-attested multi-arch container image.
+A version with a suffix, such as `v0.2.0-rc.1`, is marked as a pre-release and gets the npm
+tag `next`. A correction for an older version is not offered as the latest one.
 
-## 5. Smoke test the release
+```mermaid
+flowchart LR
+    tag["Signed tag<br/>v0.1.0"] --> identity["Validate the<br/>identity"]
+    identity --> gate["Complete<br/>release gate"]
+    identity --> sdk["Build the<br/>SDK package"]
+    gate --> draft["Draft with<br/>archives"]
+    sdk --> draft
+    draft --> image["Image<br/>on GHCR"] --> npm["SDK<br/>on npm"] --> release["Release<br/>on GitHub"]
+```
 
-- Clean macOS + Linux: download the binary, run the Quickstart, confirm a first
-  request succeeds.
-- Container: `docker run --rm -p 8080:8080 ghcr.io/<owner>/polaris:v1.0.0` +
-  a curl request.
+| Job | What it does |
+| --- | --- |
+| Validate release identity | refuses a tag without a valid signature, a commit that is not on `main`, a version that disagrees with the files, and a version that is out already |
+| Complete release gate | `make verify` |
+| Build the SDK package | tests and packs the TypeScript client |
+| Stage the signed draft | builds the archives and SBOMs, signs their checksums, uploads them as a draft, and checks the draft as [users do](#verify-a-release) |
+| Publish the image | builds and uploads the image without a tag, scans and signs it, checks it as users do, and only then gives it the tags `0.1.0` and `sha-<commit>` |
+| Publish the SDK | publishes the package on npm |
+| Publish the release | turns the draft into the release |
 
-## 6. Live-key confirmation ("tested with the api keys")
+**If a job fails for a reason outside the source,** run the failed jobs again. Every job
+recognizes what an earlier run has completed.
+
+**If the source has to change, release a new version.**
+
+> [!CAUTION]
+> Never move a tag, and never use it again: the module proxy of Go keeps the first contents
+> forever.
+
+Afterwards, follow the next section on another computer, start the image, and install both
+clients in an empty project.
+
+## Verify a release
+
+You need [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) and the
+[command line of GitHub](https://cli.github.com/). In an empty directory:
 
 ```bash
-make live-smoke   # requires real provider API keys in the environment
+version=v0.1.0
+repo=JiaCheng2004/Polaris
+signer="https://github.com/$repo/.github/workflows/release.yml@refs/tags/$version"
+issuer=https://token.actions.githubusercontent.com
+
+gh release download "$version" --repo "$repo"
+cosign verify-blob checksums.txt --bundle checksums.txt.sigstore.json \
+  --certificate-identity "$signer" --certificate-oidc-issuer "$issuer"
+sha256sum --check checksums.txt # on macOS: shasum -a 256 --check checksums.txt
 ```
 
-This is the end-state validation against real providers.
+If all three succeed, the files are those that the release workflow of this repository has
+built from this tag. The checksums cover every archive, every SBOM, and the package of the
+TypeScript client.
 
-## 7. Publish & register
+The same for the image:
 
-- Docs: `mike deploy --push --update-aliases 1.0 latest` publishes the versioned
-  MkDocs site to GitHub Pages.
-- npm (TS SDK): publish via **npm OIDC Trusted Publishing** from CI (npm CLI
-  ≥ 11.5.1) — configure the trusted publisher once; provenance is then generated
-  automatically (no `--provenance` flag, no long-lived npm token).
-- pkg.go.dev auto-indexes `github.com/JiaCheng2004/Polaris/pkg/client` on tag.
-- Apply for the OpenSSF Best Practices badge at bestpractices.dev; the Scorecard
-  workflow already publishes results weekly.
-- Submit to relevant awesome-lists.
+```bash
+image="ghcr.io/jiacheng2004/polaris:${version#v}"
+cosign verify "$image" --certificate-identity "$signer" --certificate-oidc-issuer "$issuer"
+gh attestation verify "oci://$image" --repo "$repo" --source-ref "refs/tags/$version"
+```
 
-## Rollback
+The text of the release names the digest of the image. Use it in your deployment, as in
+`ghcr.io/jiacheng2004/polaris@sha256:…`. There is no tag `latest`.
 
-The container and binaries are immutable once published. To correct a bad
-release, cut a new patch tag (`v1.0.1`); do not delete a published tag.
+For the clients, `npm audit signatures` checks the installed package, and Go checks every
+module by itself.
 
-## Appendix: OpenSSF Best Practices self-assessment
+You can also build the archives yourself. The result has the same checksums:
 
-Most passing criteria at [bestpractices.dev](https://bestpractices.dev) are
-already satisfied by the repo. Reference points when filling the application:
+```bash
+git clone --branch "$version" "https://github.com/$repo.git" && cd Polaris
+./scripts/tool.sh goreleaser release --clean --skip=publish,sign,sbom
+grep -F "$(shasum -a 256 dist/*.tar.gz dist/*.zip | cut -d' ' -f1)" ../checksums.txt
+```
 
-- **Basics** — Apache-2.0 `LICENSE`; MkDocs docs site on Pages; `CONTRIBUTING.md`,
-  `CODE_OF_CONDUCT.md`, `GOVERNANCE.md`, `SUPPORT.md`; GitHub Issues +
-  Discussions for interaction; HTTPS throughout.
-- **Change control** — public git on GitHub; semver tags (`v1.0.0`);
-  `CHANGELOG.md`; unique, monotonic version numbering.
-- **Reporting** — `SECURITY.md` (private disclosure + supported versions);
-  GitHub Issues for bugs with templates.
-- **Quality** — GoReleaser build; `go test -race` in CI; golden wire-compat +
-  contract + chaos + fuzz suites; new functionality ships with tests
-  (contributor gate); `golangci-lint` warning flags on.
-- **Security** — `cosign` keyless signing + SLSA build-provenance attestation +
-  SPDX & CycloneDX SBOMs on release; no hard-coded secrets (`${ENV}` references,
-  SHA-256 key hashing, `key_prefix`-only logs); `govulncheck` + `gosec` + CodeQL
-  in CI; `go-licenses` + REUSE compliance gates; `golang-jwt` for OAuth 2.1.
-- **Analysis** — static (`gosec`, CodeQL, `govulncheck`); dynamic (Go fuzz
-  targets on the SSE decoder, guardrail redactor, and JSON-RPC codec); OpenSSF
-  Scorecard published weekly.
+## Withdraw a release
 
-Fill in the project-specific fields (URLs, maintainer contact) and submit; the
-initial passing percentage should be high.
+A release cannot be changed any more. Publish a corrected version first, and then:
+
+- mark the bad one on npm: `npm deprecate @jiacheng2004/polaris@0.1.0 "Use 0.1.1, because …"`;
+- add `retract v0.1.0 // reason` to `go.mod` in the corrected version;
+- put a warning at the top of its text on GitHub;
+- publish a security advisory if it has a vulnerability.
+
+If a credential has leaked, revoke it before anything else.
+
+## Upgrade an installation
+
+[Database](./CONFIGURATION.md#database) describes backups, migrations, and the way back.

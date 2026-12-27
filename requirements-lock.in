@@ -1,0 +1,2 @@
+# Writes the lock files (make requirements-check). Lock file: scripts/ci/requirements.sh --write
+pip-tools==7.7.0

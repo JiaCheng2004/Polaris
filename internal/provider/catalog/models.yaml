@@ -1,126 +1,453 @@
 models:
   - provider: anthropic
+    model_id: claude-fable-5-2
+    display_name: Claude Fable 5.2
+    aliases: []
+    family_id: claude-fable-5-2
+    family_display_name: Claude Fable 5.2
+    family_aliases: ["Claude Fable 5.2"]
+    family_priority: 10
+    modality: chat
+    capabilities: [streaming, function_calling, vision, json_mode, reasoning, pdf_input, document_input, file_reference, hosted_tool_web_search, hosted_tool_code_interpreter, hosted_tool_url_context]
+    context_window: 1000000
+    max_output_tokens: 128000
+    cost_tier: premium
+    latency_tier: best_quality
+    status: ga
+    verification_class: strict
+    doc_url: https://platform.claude.com/docs/en/models/overview
+    last_verified: "2026-12-23"
+  - provider: anthropic
+    model_id: claude-opus-5-6
+    display_name: Claude Opus 5.6
+    aliases: []
+    family_id: claude-opus-5-6
+    family_display_name: Claude Opus 5.6
+    family_aliases: ["Claude Opus 5.6"]
+    family_priority: 10
+    modality: chat
+    capabilities: [streaming, function_calling, vision, json_mode, reasoning, pdf_input, document_input, file_reference, hosted_tool_web_search, hosted_tool_code_interpreter, hosted_tool_url_context]
+    context_window: 1000000
+    max_output_tokens: 128000
+    cost_tier: premium
+    latency_tier: best_quality
+    status: ga
+    verification_class: strict
+    doc_url: https://platform.claude.com/docs/en/models/overview
+    last_verified: "2026-12-23"
+  - provider: anthropic
+    model_id: claude-opus-5-5
+    display_name: Claude Opus 5.5
+    aliases: []
+    family_id: claude-opus-5-5
+    family_display_name: Claude Opus 5.5
+    family_aliases: ["Claude Opus 5.5"]
+    family_priority: 10
+    modality: chat
+    capabilities: [streaming, function_calling, vision, json_mode, reasoning, pdf_input, document_input, file_reference, hosted_tool_web_search, hosted_tool_code_interpreter, hosted_tool_url_context]
+    context_window: 1000000
+    max_output_tokens: 128000
+    cost_tier: premium
+    latency_tier: best_quality
+    status: ga
+    verification_class: strict
+    doc_url: https://platform.claude.com/docs/en/models/overview
+    last_verified: "2026-12-23"
+  - provider: anthropic
+    model_id: claude-opus-4-8
+    display_name: Claude Opus 4.8
+    aliases: []
+    family_id: claude-opus-4-8
+    family_display_name: Claude Opus 4.8
+    family_aliases: ["Claude Opus 4.8"]
+    family_priority: 10
+    modality: chat
+    capabilities: [streaming, function_calling, vision, json_mode, reasoning, pdf_input, document_input, file_reference, hosted_tool_web_search, hosted_tool_code_interpreter, hosted_tool_url_context, hosted_tool_computer_use]
+    context_window: 1000000
+    max_output_tokens: 128000
+    cost_tier: premium
+    latency_tier: best_quality
+    status: ga
+    verification_class: strict
+    doc_url: https://platform.claude.com/docs/en/models/overview
+    last_verified: "2026-12-23"
+  - provider: anthropic
     model_id: claude-opus-4-7
     display_name: Claude Opus 4.7
-    aliases: ["Claude Opus 4.7"]
+    aliases: []
     family_id: claude-opus-4-7
     family_display_name: Claude Opus 4.7
     family_aliases: ["Claude Opus 4.7"]
     family_priority: 10
     modality: chat
-    capabilities: [streaming, function_calling, vision, extended_thinking, pdf]
+    capabilities: [streaming, function_calling, vision, json_mode, reasoning, pdf_input, document_input, file_reference, hosted_tool_web_search, hosted_tool_code_interpreter, hosted_tool_url_context, hosted_tool_computer_use]
+    context_window: 1000000
+    max_output_tokens: 128000
+    cost_tier: premium
+    latency_tier: best_quality
     status: ga
     verification_class: strict
-    doc_url: https://docs.anthropic.com/en/docs/about-claude/models/all-models
-    last_verified: "2026-04-22"
+    doc_url: https://platform.claude.com/docs/en/models/overview
+    last_verified: "2026-12-23"
   - provider: anthropic
     model_id: claude-opus-4-6
     display_name: Claude Opus 4.6
-    aliases: ["Claude Opus 4.6"]
+    aliases: []
     family_id: claude-opus-4-6
     family_display_name: Claude Opus 4.6
     family_aliases: ["Claude Opus 4.6"]
     family_priority: 10
     modality: chat
-    capabilities: [streaming, function_calling, vision, extended_thinking, pdf]
+    capabilities: [streaming, function_calling, vision, json_mode, reasoning, pdf_input, document_input, file_reference, hosted_tool_web_search, hosted_tool_code_interpreter, hosted_tool_url_context, hosted_tool_computer_use]
+    context_window: 1000000
+    max_output_tokens: 128000
+    cost_tier: premium
+    latency_tier: best_quality
     status: ga
     verification_class: strict
-    doc_url: https://docs.anthropic.com/en/docs/about-claude/models/all-models
-    last_verified: "2026-04-22"
+    doc_url: https://platform.claude.com/docs/en/models/overview
+    last_verified: "2026-12-23"
+  - provider: anthropic
+    model_id: claude-sonnet-5-6
+    display_name: Claude Sonnet 5.6
+    aliases: []
+    family_id: claude-sonnet-5-6
+    family_display_name: Claude Sonnet 5.6
+    family_aliases: ["Claude Sonnet 5.6"]
+    family_priority: 10
+    modality: chat
+    capabilities: [streaming, function_calling, vision, json_mode, reasoning, pdf_input, document_input, file_reference, hosted_tool_web_search, hosted_tool_code_interpreter, hosted_tool_url_context]
+    context_window: 1000000
+    max_output_tokens: 128000
+    cost_tier: balanced
+    latency_tier: balanced
+    status: ga
+    verification_class: strict
+    doc_url: https://platform.claude.com/docs/en/models/overview
+    last_verified: "2026-12-23"
+  - provider: anthropic
+    model_id: claude-sonnet-5-5
+    display_name: Claude Sonnet 5.5
+    aliases: []
+    family_id: claude-sonnet-5-5
+    family_display_name: Claude Sonnet 5.5
+    family_aliases: ["Claude Sonnet 5.5"]
+    family_priority: 10
+    modality: chat
+    capabilities: [streaming, function_calling, vision, json_mode, reasoning, pdf_input, document_input, file_reference, hosted_tool_web_search, hosted_tool_code_interpreter, hosted_tool_url_context]
+    context_window: 1000000
+    max_output_tokens: 128000
+    cost_tier: balanced
+    latency_tier: balanced
+    status: ga
+    verification_class: strict
+    doc_url: https://platform.claude.com/docs/en/models/overview
+    last_verified: "2026-12-23"
   - provider: anthropic
     model_id: claude-sonnet-4-6
     display_name: Claude Sonnet 4.6
-    aliases: ["Claude Sonnet 4.6"]
+    aliases: []
     family_id: claude-sonnet-4-6
     family_display_name: Claude Sonnet 4.6
     family_aliases: ["Claude Sonnet 4.6"]
     family_priority: 10
     modality: chat
-    capabilities: [streaming, function_calling, vision, extended_thinking, pdf]
+    capabilities: [streaming, function_calling, vision, json_mode, reasoning, pdf_input, document_input, file_reference, hosted_tool_web_search, hosted_tool_code_interpreter, hosted_tool_url_context, hosted_tool_computer_use]
+    context_window: 1000000
+    max_output_tokens: 128000
+    cost_tier: balanced
+    latency_tier: balanced
     status: ga
     verification_class: strict
-    doc_url: https://docs.anthropic.com/en/docs/about-claude/models/all-models
-    last_verified: "2026-04-22"
+    doc_url: https://platform.claude.com/docs/en/models/overview
+    last_verified: "2026-12-23"
+  - provider: anthropic
+    model_id: claude-haiku-5-5
+    display_name: Claude Haiku 5.5
+    aliases: []
+    family_id: claude-haiku-5-5
+    family_display_name: Claude Haiku 5.5
+    family_aliases: ["Claude Haiku 5.5"]
+    family_priority: 10
+    modality: chat
+    capabilities: [streaming, function_calling, vision, json_mode, reasoning, pdf_input, document_input, file_reference, hosted_tool_web_search, hosted_tool_code_interpreter, hosted_tool_url_context]
+    context_window: 1000000
+    max_output_tokens: 128000
+    cost_tier: low
+    latency_tier: fast
+    status: ga
+    verification_class: strict
+    doc_url: https://platform.claude.com/docs/en/models/overview
+    last_verified: "2026-12-23"
   - provider: anthropic
     model_id: claude-haiku-4-5-20251001
     display_name: Claude Haiku 4.5
-    aliases: ["Claude Haiku 4.5"]
+    aliases: []
     family_id: claude-haiku-4-5
     family_display_name: Claude Haiku 4.5
     family_aliases: ["Claude Haiku 4.5"]
     family_priority: 10
     modality: chat
-    capabilities: [streaming, function_calling, vision, extended_thinking, pdf]
-    cost_tier: low
+    capabilities: [streaming, function_calling, vision, json_mode, reasoning, pdf_input, document_input, file_reference, hosted_tool_web_search, hosted_tool_code_interpreter, hosted_tool_url_context]
+    context_window: 200000
+    max_output_tokens: 64000
+    cost_tier: balanced
     latency_tier: fast
     status: ga
     verification_class: strict
-    doc_url: https://docs.claude.com/en/docs/about-claude/models/whats-new-claude-4-5
-    last_verified: "2026-05-05"
+    doc_url: https://platform.claude.com/docs/en/models/overview
+    last_verified: "2026-12-23"
 
+  # Nova 2 Lite has no in-region inference, so its ID names an inference profile.
   - provider: bedrock
-    model_id: "amazon.nova-2-lite-v1:0"
-    display_name: Nova 2.0 Lite on Bedrock
-    aliases: ["Nova 2.0 Lite", "Amazon Nova 2.0 Lite"]
+    model_id: "global.amazon.nova-2-lite-v1:0"
+    display_name: Amazon Nova 2 Lite
+    aliases: []
     family_id: amazon-nova-2-lite
-    family_display_name: Nova 2.0 Lite
-    family_aliases: ["Nova 2.0 Lite", "Amazon Nova 2.0 Lite"]
+    family_display_name: Amazon Nova 2 Lite
+    family_aliases: ["Amazon Nova 2 Lite"]
     family_priority: 10
     modality: chat
     capabilities: [streaming, function_calling, vision]
-    cost_tier: balanced
-    latency_tier: balanced
-    status: ga
-    verification_class: opt_in
-    doc_url: https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-nova-2-lite.html
-    last_verified: "2026-04-22"
-  - provider: bedrock
-    model_id: amazon.nova-2-lite-omni-v1
-    display_name: Nova 2.0 Omni on Bedrock
-    aliases: ["Nova 2.0 Omni", "Amazon Nova 2.0 Omni"]
-    family_id: amazon-nova-2-omni
-    family_display_name: Nova 2.0 Omni
-    family_aliases: ["Nova 2.0 Omni", "Amazon Nova 2.0 Omni"]
-    family_priority: 10
-    modality: chat
-    capabilities: [streaming, function_calling, vision]
-    cost_tier: premium
-    latency_tier: balanced
-    status: ga
-    verification_class: opt_in
-    doc_url: https://docs.aws.amazon.com/bedrock/latest/userguide/service-tiers-inference.html
-    last_verified: "2026-04-22"
-  - provider: bedrock
-    model_id: "amazon.nova-2-pro-preview-20251202-v1:0"
-    display_name: Nova 2.0 Pro Preview on Bedrock
-    aliases: ["Nova 2.0 Pro Preview", "Amazon Nova 2.0 Pro Preview"]
-    family_id: amazon-nova-2-pro-preview
-    family_display_name: Nova 2.0 Pro Preview
-    family_aliases: ["Nova 2.0 Pro Preview", "Amazon Nova 2.0 Pro Preview"]
-    family_priority: 10
-    modality: chat
-    capabilities: [streaming, function_calling, vision]
-    cost_tier: premium
-    latency_tier: best_quality
-    status: preview
-    verification_class: opt_in
-    doc_url: https://docs.aws.amazon.com/bedrock/latest/userguide/service-tiers-inference.html
-    last_verified: "2026-04-22"
-  - provider: bedrock
-    model_id: "amazon.titan-embed-text-v2:0"
-    display_name: Titan Text Embeddings V2 on Bedrock
-    aliases: ["Titan Text Embeddings V2", "Amazon Titan Text Embeddings V2"]
-    family_id: amazon-titan-embed-text-v2
-    family_display_name: Titan Text Embeddings V2
-    family_aliases: ["Titan Text Embeddings V2", "Amazon Titan Text Embeddings V2"]
-    family_priority: 10
-    modality: embed
-    capabilities: []
-    cost_tier: balanced
+    context_window: 1000000
+    max_output_tokens: 64000
+    cost_tier: low
     latency_tier: fast
     status: ga
     verification_class: opt_in
-    doc_url: https://docs.aws.amazon.com/bedrock/latest/userguide/titan-embedding-models.html
+    doc_url: https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-nova-2-lite.html
+    last_verified: "2026-12-23"
+  - provider: bedrock
+    model_id: "amazon.nova-pro-v1:0"
+    display_name: Amazon Nova Pro
+    aliases: []
+    family_id: amazon-nova-pro
+    family_display_name: Amazon Nova Pro
+    family_aliases: ["Amazon Nova Pro"]
+    family_priority: 10
+    modality: chat
+    capabilities: [streaming, function_calling, vision]
+    context_window: 300000
+    max_output_tokens: 10000
+    cost_tier: balanced
+    latency_tier: balanced
+    status: ga
+    verification_class: opt_in
+    doc_url: https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-nova-pro.html
+    last_verified: "2026-12-23"
+  - provider: bedrock
+    model_id: "amazon.titan-embed-text-v2:0"
+    display_name: Amazon Titan Text Embeddings V2
+    aliases: []
+    family_id: amazon-titan-embed-text-v2
+    family_display_name: Amazon Titan Text Embeddings V2
+    family_aliases: ["Amazon Titan Text Embeddings V2"]
+    family_priority: 10
+    modality: embed
+    capabilities: []
+    context_window: 8192
+    dimensions: 1024
+    cost_tier: low
+    status: ga
+    verification_class: opt_in
+    doc_url: https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-titan-text-embeddings-v2.html
+    last_verified: "2026-12-23"
+
+  - provider: bytedance
+    model_id: doubao-seed-2.0-pro
+    display_name: Doubao Seed 2.0 Pro
+    aliases: []
+    family_id: doubao-seed-2.0-pro
+    family_display_name: Doubao Seed 2.0 Pro
+    family_aliases: []
+    family_priority: 10
+    modality: chat
+    capabilities: [vision, function_calling, streaming]
+    status: ga
+    verification_class: strict
+    doc_url: https://www.volcengine.com/docs/84313/2288351
+    last_verified: "2026-04-22"
+  - provider: bytedance
+    model_id: doubao-seed-1.6-vision
+    display_name: Doubao Seed 1.6 Vision
+    aliases: []
+    family_id: doubao-seed-1.6-vision
+    family_display_name: Doubao Seed 1.6 Vision
+    family_aliases: []
+    family_priority: 10
+    modality: chat
+    capabilities: [vision, streaming]
+    status: ga
+    verification_class: strict
+    doc_url: https://www.volcengine.com/docs/84313/2288351
+    last_verified: "2026-04-22"
+  - provider: bytedance
+    model_id: doubao-seedream-5.0-lite
+    display_name: Doubao Seedream 5.0 Lite
+    aliases: []
+    family_id: doubao-seedream-5.0-lite
+    family_display_name: Doubao Seedream 5.0 Lite
+    family_aliases: []
+    family_priority: 10
+    modality: image
+    capabilities: [generation]
+    status: ga
+    verification_class: strict
+    doc_url: https://www.volcengine.com/docs/6492/2165228
+    last_verified: "2026-04-22"
+  - provider: bytedance
+    model_id: doubao-pro-256k
+    display_name: Doubao Pro 256K
+    aliases: []
+    family_id: doubao-pro-256k
+    family_display_name: Doubao Pro 256K
+    family_aliases: []
+    family_priority: 10
+    modality: chat
+    capabilities: [function_calling, streaming]
+    status: ga
+    verification_class: strict
+    doc_url: https://www.volcengine.com/docs/84313/2288351
+    last_verified: "2026-04-22"
+  - provider: bytedance
+    model_id: doubao-tts-2.0
+    display_name: Doubao TTS 2.0
+    aliases: []
+    family_id: doubao-tts-2.0
+    family_display_name: Doubao TTS 2.0
+    family_aliases: []
+    family_priority: 10
+    modality: voice
+    capabilities: [tts]
+    status: ga
+    verification_class: strict
+    doc_url: https://www.volcengine.com/docs/6561/1594357?lang=zh
+    last_verified: "2026-04-22"
+  - provider: bytedance
+    model_id: doubao-asr-2.0
+    display_name: Doubao ASR 2.0
+    aliases: []
+    family_id: doubao-asr-2.0
+    family_display_name: Doubao ASR 2.0
+    family_aliases: []
+    family_priority: 10
+    modality: voice
+    capabilities: [stt]
+    status: ga
+    verification_class: strict
+    doc_url: https://www.volcengine.com/docs/6561/1594357?lang=zh
+    last_verified: "2026-04-22"
+  - provider: bytedance
+    model_id: doubao-audio
+    display_name: Doubao Realtime Audio
+    aliases: []
+    family_id: doubao-audio
+    family_display_name: Doubao Realtime Audio
+    family_aliases: []
+    family_priority: 10
+    modality: audio
+    capabilities: [audio_input, audio_output]
+    status: ga
+    verification_class: strict
+    doc_url: https://www.volcengine.com/docs/6561/1597643
+    last_verified: "2026-04-22"
+  - provider: bytedance
+    model_id: doubao-streaming-asr-2.0
+    display_name: Doubao Streaming ASR 2.0
+    aliases: []
+    family_id: doubao-streaming-asr-2.0
+    family_display_name: Doubao Streaming ASR 2.0
+    family_aliases: []
+    family_priority: 10
+    modality: voice
+    capabilities: [streaming]
+    status: ga
+    verification_class: strict
+    doc_url: https://www.volcengine.com/docs/6561/1594357?lang=zh
+    last_verified: "2026-04-22"
+  - provider: bytedance
+    model_id: doubao-streaming-asr-2.0-concurrent
+    display_name: Doubao Streaming ASR 2.0 Concurrent
+    aliases: []
+    family_id: doubao-streaming-asr-2.0
+    family_display_name: Doubao Streaming ASR 2.0
+    family_aliases: []
+    family_priority: 20
+    modality: voice
+    capabilities: [streaming]
+    status: ga
+    verification_class: strict
+    doc_url: https://www.volcengine.com/docs/6561/1594357?lang=zh
+    last_verified: "2026-04-22"
+  - provider: bytedance
+    model_id: doubao-seedance-2.0
+    display_name: Doubao Seedance 2.0
+    aliases: []
+    family_id: doubao-seedance-2.0
+    family_display_name: Doubao Seedance 2.0
+    family_aliases: []
+    family_priority: 10
+    modality: video
+    capabilities: [text_to_video, image_to_video, last_frame, reference_images, video_input, audio_input, native_audio]
+    status: ga
+    verification_class: strict
+    doc_url: https://www.volcengine.com/docs/82379/1520757?lang=zh
+    last_verified: "2026-04-22"
+  - provider: bytedance
+    model_id: doubao-seedance-2.0-fast
+    display_name: Doubao Seedance 2.0 Fast
+    aliases: []
+    family_id: doubao-seedance-2.0-fast
+    family_display_name: Doubao Seedance 2.0 Fast
+    family_aliases: []
+    family_priority: 10
+    modality: video
+    capabilities: [text_to_video, image_to_video, last_frame, reference_images, video_input, audio_input, native_audio]
+    status: ga
+    verification_class: strict
+    doc_url: https://www.volcengine.com/docs/82379/1520757?lang=zh
+    last_verified: "2026-04-22"
+  - provider: bytedance
+    model_id: seedance-2.0
+    display_name: Seedance 2.0
+    aliases: []
+    family_id: seedance-2.0
+    family_display_name: Seedance 2.0
+    family_aliases: []
+    family_priority: 10
+    modality: video
+    capabilities: [text_to_video, image_to_video, last_frame, reference_images, video_input, audio_input, native_audio]
+    status: ga
+    verification_class: strict
+    doc_url: https://www.volcengine.com/docs/82379/1520757?lang=zh
+    last_verified: "2026-04-22"
+  - provider: bytedance
+    model_id: seedance-2.0-fast
+    display_name: Seedance 2.0 Fast
+    aliases: []
+    family_id: seedance-2.0-fast
+    family_display_name: Seedance 2.0 Fast
+    family_aliases: []
+    family_priority: 10
+    modality: video
+    capabilities: [text_to_video, image_to_video, last_frame, reference_images, video_input, audio_input, native_audio]
+    status: ga
+    verification_class: strict
+    doc_url: https://www.volcengine.com/docs/82379/1520757?lang=zh
+    last_verified: "2026-04-22"
+  - provider: bytedance
+    model_id: seedream-4.5
+    display_name: Seedream 4.5
+    aliases: []
+    family_id: seedream-4.5
+    family_display_name: Seedream 4.5
+    family_aliases: []
+    family_priority: 10
+    modality: image
+    capabilities: [generation, editing, multi_reference]
+    status: ga
+    verification_class: strict
+    doc_url: https://www.volcengine.com/docs/6492/2165228
     last_verified: "2026-04-22"
 
   - provider: deepseek
@@ -133,10 +460,12 @@ models:
     family_priority: 10
     modality: chat
     capabilities: [streaming, function_calling, json_mode]
+    context_window: 1000000
+    max_output_tokens: 384000
     status: ga
-    verification_class: strict
-    doc_url: https://api-docs.deepseek.com/
-    last_verified: "2026-04-22"
+    verification_class: opt_in
+    doc_url: https://api-docs.deepseek.com/quick_start/pricing/
+    last_verified: "2026-07-09"
   - provider: deepseek
     model_id: deepseek-reasoner
     display_name: DeepSeek Reasoner
@@ -147,10 +476,12 @@ models:
     family_priority: 10
     modality: chat
     capabilities: [streaming, function_calling, json_mode, reasoning]
+    context_window: 1000000
+    max_output_tokens: 384000
     status: ga
-    verification_class: strict
-    doc_url: https://api-docs.deepseek.com/
-    last_verified: "2026-04-22"
+    verification_class: opt_in
+    doc_url: https://api-docs.deepseek.com/quick_start/pricing/
+    last_verified: "2026-07-09"
   - provider: deepseek
     model_id: deepseek-v4-flash
     display_name: DeepSeek V4 Flash
@@ -165,10 +496,10 @@ models:
     max_output_tokens: 384000
     cost_tier: low
     latency_tier: fast
-    status: preview
+    status: ga
     verification_class: opt_in
     doc_url: https://api-docs.deepseek.com/news/news260424
-    last_verified: "2026-04-26"
+    last_verified: "2026-07-09"
   - provider: deepseek
     model_id: deepseek-v4-pro
     display_name: DeepSeek V4 Pro
@@ -183,359 +514,689 @@ models:
     max_output_tokens: 384000
     cost_tier: premium
     latency_tier: best_quality
-    status: preview
+    status: ga
     verification_class: opt_in
     doc_url: https://api-docs.deepseek.com/news/news260424
-    last_verified: "2026-04-26"
+    last_verified: "2026-07-09"
 
   - provider: fireworks
-    model_id: accounts/fireworks/models/llama-v3p1-8b-instruct
-    display_name: Llama v3.1 8B Instruct on Fireworks
+    model_id: accounts/fireworks/models/kimi-k3p1-pro
+    display_name: Kimi K3.1 Pro on Fireworks
     aliases: []
-    family_id: llama-v3.1-8b-instruct
-    family_display_name: Llama v3.1 8B Instruct
-    family_aliases: ["Llama v3.1 8B Instruct"]
+    family_id: kimi-k3.1-pro
+    family_display_name: Kimi K3.1 Pro
+    family_aliases: ["Kimi K3.1 Pro"]
     family_priority: 20
     modality: chat
-    capabilities: [streaming, function_calling]
+    capabilities: [streaming, function_calling, vision, json_mode, reasoning]
+    context_window: 1048576
+    max_output_tokens: 1048576
+    cost_tier: balanced
+    latency_tier: balanced
     status: ga
     verification_class: opt_in
-    doc_url: https://docs.fireworks.ai/tools-sdks/openai-compatibility
-    last_verified: "2026-04-22"
+    doc_url: https://app.fireworks.ai/models/fireworks/kimi-k3p1-pro
+    last_verified: "2026-12-23"
+  - provider: fireworks
+    model_id: accounts/fireworks/models/glm-5p3
+    display_name: GLM-5.3 on Fireworks
+    aliases: []
+    family_id: glm-5.3
+    family_display_name: GLM-5.3
+    family_aliases: [GLM-5.3]
+    family_priority: 20
+    modality: chat
+    capabilities: [streaming, function_calling, json_mode, reasoning]
+    context_window: 1048576
+    max_output_tokens: 1048576
+    cost_tier: balanced
+    latency_tier: balanced
+    status: ga
+    verification_class: opt_in
+    doc_url: https://app.fireworks.ai/models/fireworks/glm-5p3
+    last_verified: "2026-12-23"
+  - provider: fireworks
+    model_id: accounts/fireworks/models/glm-5p3-flash
+    display_name: GLM-5.3 Flash on Fireworks
+    aliases: []
+    family_id: glm-5.3-flash
+    family_display_name: GLM-5.3 Flash
+    family_aliases: ["GLM-5.3 Flash"]
+    family_priority: 20
+    modality: chat
+    capabilities: [streaming, function_calling, vision, json_mode, reasoning]
+    context_window: 1048576
+    max_output_tokens: 1048576
+    cost_tier: low
+    latency_tier: fast
+    status: ga
+    verification_class: opt_in
+    doc_url: https://app.fireworks.ai/models/fireworks/glm-5p3-flash
+    last_verified: "2026-12-23"
 
   - provider: google
-    model_id: gemini-3-pro-preview
-    display_name: Gemini 3 Pro Preview
-    aliases: ["Gemini 3 Pro Preview"]
-    family_id: gemini-3-pro-preview
-    family_display_name: Gemini 3 Pro Preview
-    family_aliases: ["Gemini 3 Pro Preview"]
+    model_id: gemini-4-carbon
+    display_name: Gemini Carbon
+    aliases: []
+    family_id: gemini-4-carbon
+    family_display_name: Gemini Carbon
+    family_aliases: ["Gemini Carbon"]
     family_priority: 10
     modality: chat
-    capabilities: [streaming, function_calling, vision, json_mode, reasoning]
+    capabilities: [streaming, function_calling, vision, json_mode, reasoning, audio_input, pdf_input, document_input, file_reference, hosted_tool_web_search, hosted_tool_code_interpreter, hosted_tool_url_context]
+    context_window: 1048576
+    max_output_tokens: 65536
+    cost_tier: premium
+    latency_tier: best_quality
+    status: ga
+    verification_class: strict
+    doc_url: https://aistudio.google.com/docs/models/gemini-4-carbon
+    last_verified: "2026-12-23"
+  - provider: google
+    model_id: gemini-4-neon
+    display_name: Gemini Neon
+    aliases: []
+    family_id: gemini-4-neon
+    family_display_name: Gemini Neon
+    family_aliases: ["Gemini Neon"]
+    family_priority: 10
+    modality: chat
+    capabilities: [streaming, function_calling, vision, json_mode, reasoning, audio_input, pdf_input, document_input, file_reference, hosted_tool_web_search, hosted_tool_code_interpreter, hosted_tool_url_context]
+    context_window: 1048576
+    max_output_tokens: 65536
+    cost_tier: balanced
+    latency_tier: balanced
+    status: ga
+    verification_class: strict
+    doc_url: https://aistudio.google.com/docs/models/gemini-4-neon
+    last_verified: "2026-12-23"
+  - provider: google
+    model_id: gemini-helium
+    display_name: Gemini Helium
+    aliases: []
+    family_id: gemini-helium
+    family_display_name: Gemini Helium
+    family_aliases: ["Gemini Helium"]
+    family_priority: 10
+    modality: chat
+    capabilities: [streaming, function_calling, vision, json_mode, reasoning, audio_input, pdf_input, document_input, file_reference, hosted_tool_web_search, hosted_tool_code_interpreter, hosted_tool_url_context]
+    context_window: 1048576
+    max_output_tokens: 65536
+    cost_tier: balanced
+    latency_tier: fast
+    status: ga
+    verification_class: strict
+    doc_url: https://aistudio.google.com/docs/models/gemini-helium
+    last_verified: "2026-12-23"
+  - provider: google
+    model_id: gemini-4-hydrogen
+    display_name: Gemini Hydrogen
+    aliases: []
+    family_id: gemini-4-hydrogen
+    family_display_name: Gemini Hydrogen
+    family_aliases: ["Gemini Hydrogen"]
+    family_priority: 10
+    modality: chat
+    capabilities: [streaming, function_calling, vision, json_mode, reasoning, audio_input, pdf_input, document_input, file_reference, hosted_tool_web_search, hosted_tool_code_interpreter, hosted_tool_url_context]
+    context_window: 1048576
+    max_output_tokens: 65536
+    cost_tier: balanced
+    latency_tier: fast
+    status: ga
+    verification_class: strict
+    doc_url: https://aistudio.google.com/docs/models/gemini-4-hydrogen
+    last_verified: "2026-12-23"
+  - provider: google
+    model_id: gemini-3.8-flash
+    display_name: Gemini 3.8 Flash
+    aliases: []
+    family_id: gemini-3.8-flash
+    family_display_name: Gemini 3.8 Flash
+    family_aliases: ["Gemini 3.8 Flash"]
+    family_priority: 10
+    modality: chat
+    capabilities: [streaming, function_calling, vision, json_mode, reasoning, audio_input, pdf_input, document_input, file_reference, hosted_tool_web_search, hosted_tool_code_interpreter, hosted_tool_url_context]
+    context_window: 1048576
+    max_output_tokens: 65536
+    cost_tier: balanced
+    latency_tier: fast
+    status: ga
+    verification_class: strict
+    doc_url: https://aistudio.google.com/docs/models/gemini-3.8-flash
+    last_verified: "2026-12-23"
+  - provider: google
+    model_id: gemini-3.6-flash
+    display_name: Gemini 3.6 Flash
+    aliases: []
+    family_id: gemini-3.6-flash
+    family_display_name: Gemini 3.6 Flash
+    family_aliases: ["Gemini 3.6 Flash"]
+    family_priority: 10
+    modality: chat
+    capabilities: [streaming, function_calling, vision, json_mode, reasoning, audio_input, pdf_input, document_input, file_reference, hosted_tool_web_search, hosted_tool_code_interpreter, hosted_tool_url_context]
+    context_window: 1048576
+    max_output_tokens: 65536
+    cost_tier: balanced
+    latency_tier: fast
+    status: ga
+    verification_class: strict
+    doc_url: https://aistudio.google.com/docs/models/gemini-3.6-flash
+    last_verified: "2026-12-23"
+  - provider: google
+    model_id: gemini-3.5-flash-lite
+    display_name: Gemini 3.5 Flash-Lite
+    aliases: []
+    family_id: gemini-3.5-flash-lite
+    family_display_name: Gemini 3.5 Flash-Lite
+    family_aliases: ["Gemini 3.5 Flash-Lite"]
+    family_priority: 10
+    modality: chat
+    capabilities: [streaming, function_calling, vision, json_mode, reasoning, audio_input, pdf_input, document_input, file_reference, hosted_tool_web_search, hosted_tool_code_interpreter, hosted_tool_url_context]
+    context_window: 1048576
+    max_output_tokens: 65536
+    cost_tier: low
+    latency_tier: fast
+    status: ga
+    verification_class: strict
+    doc_url: https://aistudio.google.com/docs/models/gemini-3.5-flash-lite
+    last_verified: "2026-12-23"
+  - provider: google
+    model_id: gemini-3.1-pro-preview
+    display_name: Gemini 3.1 Pro Preview
+    aliases: []
+    family_id: gemini-3.1-pro-preview
+    family_display_name: Gemini 3.1 Pro Preview
+    family_aliases: ["Gemini 3.1 Pro Preview"]
+    family_priority: 10
+    modality: chat
+    capabilities: [streaming, function_calling, vision, json_mode, reasoning, audio_input, pdf_input, document_input, file_reference, hosted_tool_web_search, hosted_tool_code_interpreter, hosted_tool_url_context]
+    context_window: 1048576
+    max_output_tokens: 65536
+    cost_tier: balanced
+    latency_tier: best_quality
     status: preview
     verification_class: strict
-    doc_url: https://ai.google.dev/gemini-api/docs/models
-    last_verified: "2026-04-22"
+    doc_url: https://aistudio.google.com/docs/models/gemini-3.1-pro-preview
+    last_verified: "2026-12-23"
   - provider: google
-    model_id: gemini-3-flash-preview
-    display_name: Gemini 3 Flash
-    aliases: ["Gemini 3 Flash"]
-    family_id: gemini-3-flash
-    family_display_name: Gemini 3 Flash
-    family_aliases: ["Gemini 3 Flash"]
-    family_priority: 10
-    modality: chat
-    capabilities: [streaming, function_calling, vision, json_mode, reasoning]
-    status: preview
-    verification_class: strict
-    doc_url: https://ai.google.dev/gemini-api/docs/models
-    last_verified: "2026-04-22"
-  - provider: google
-    model_id: gemini-2.5-pro
-    display_name: Gemini 2.5 Pro
+    model_id: gemini-nano-banana-3
+    display_name: Gemini Nano Banana 3
     aliases: []
-    family_id: gemini-2.5-pro
-    family_display_name: Gemini 2.5 Pro
-    family_aliases: ["Gemini 2.5 Pro"]
+    family_id: gemini-nano-banana-3
+    family_display_name: Gemini Nano Banana 3
+    family_aliases: ["Gemini Nano Banana 3"]
     family_priority: 10
-    modality: chat
-    capabilities: [streaming, function_calling, vision, json_mode]
+    modality: image
+    capabilities: [generation, editing, multi_reference]
+    context_window: 131072
+    max_output_tokens: 65536
+    output_formats: [png, jpeg]
+    cost_tier: low
+    latency_tier: best_quality
     status: ga
     verification_class: strict
-    doc_url: https://ai.google.dev/gemini-api/docs/models
-    last_verified: "2026-04-22"
+    doc_url: https://aistudio.google.com/docs/models/gemini-nano-banana-3
+    last_verified: "2026-12-23"
   - provider: google
-    model_id: gemini-2.5-flash
-    display_name: Gemini 2.5 Flash
+    model_id: gemini-nano-banana-2.1
+    display_name: Gemini Nano Banana 2.1
     aliases: []
-    family_id: gemini-2.5-flash
-    family_display_name: Gemini 2.5 Flash
-    family_aliases: ["Gemini 2.5 Flash"]
+    family_id: gemini-nano-banana-2.1
+    family_display_name: Gemini Nano Banana 2.1
+    family_aliases: ["Gemini Nano Banana 2.1"]
     family_priority: 10
-    modality: chat
-    capabilities: [streaming, function_calling, vision, json_mode]
+    modality: image
+    capabilities: [generation, editing, multi_reference]
+    context_window: 131072
+    max_output_tokens: 32768
+    output_formats: [png, jpeg]
+    cost_tier: low
+    latency_tier: balanced
     status: ga
     verification_class: strict
-    doc_url: https://ai.google.dev/gemini-api/docs/models
-    last_verified: "2026-04-22"
+    doc_url: https://aistudio.google.com/docs/models/gemini-nano-banana-2.1
+    last_verified: "2026-12-23"
   - provider: google
-    model_id: gemini-2.5-flash-lite
-    display_name: Gemini 2.5 Flash Lite
+    model_id: gemini-3.1-flash-image
+    display_name: Gemini 3.1 Flash Image
     aliases: []
-    family_id: gemini-2.5-flash-lite
-    family_display_name: Gemini 2.5 Flash Lite
-    family_aliases: ["Gemini 2.5 Flash Lite"]
+    family_id: gemini-3.1-flash-image
+    family_display_name: Gemini 3.1 Flash Image
+    family_aliases: ["Gemini 3.1 Flash Image"]
     family_priority: 10
-    modality: chat
-    capabilities: [streaming, function_calling, vision, json_mode]
+    modality: image
+    capabilities: [generation, editing, multi_reference]
+    context_window: 131072
+    max_output_tokens: 32768
+    output_formats: [png, jpeg]
+    cost_tier: balanced
+    latency_tier: fast
     status: ga
     verification_class: strict
-    doc_url: https://ai.google.dev/gemini-api/docs/models
-    last_verified: "2026-04-22"
+    doc_url: https://aistudio.google.com/docs/models/gemini-3.1-flash-image
+    last_verified: "2026-12-23"
+  - provider: google
+    model_id: gemini-3.1-flash-lite-image
+    display_name: Gemini 3.1 Flash Lite Image
+    aliases: []
+    family_id: gemini-3.1-flash-lite-image
+    family_display_name: Gemini 3.1 Flash Lite Image
+    family_aliases: ["Gemini 3.1 Flash Lite Image"]
+    family_priority: 10
+    modality: image
+    capabilities: [generation, editing, multi_reference]
+    context_window: 65536
+    max_output_tokens: 4096
+    output_formats: [png, jpeg]
+    cost_tier: low
+    latency_tier: fast
+    status: ga
+    verification_class: strict
+    doc_url: https://aistudio.google.com/docs/models/gemini-3.1-flash-lite-image
+    last_verified: "2026-12-23"
+  - provider: google
+    model_id: gemini-3-pro-image
+    display_name: Gemini 3 Pro Image
+    aliases: []
+    family_id: gemini-3-pro-image
+    family_display_name: Gemini 3 Pro Image
+    family_aliases: ["Gemini 3 Pro Image"]
+    family_priority: 10
+    modality: image
+    capabilities: [generation, editing, multi_reference]
+    context_window: 65536
+    max_output_tokens: 32768
+    output_formats: [png, jpeg]
+    cost_tier: premium
+    latency_tier: best_quality
+    status: ga
+    verification_class: strict
+    doc_url: https://aistudio.google.com/docs/models/gemini-3-pro-image
+    last_verified: "2026-12-23"
+  - provider: google
+    model_id: gemini-embedding-2
+    display_name: Gemini Embedding 2
+    aliases: []
+    family_id: gemini-embedding-2
+    family_display_name: Gemini Embedding 2
+    family_aliases: ["Gemini Embedding 2"]
+    family_priority: 10
+    modality: embed
+    capabilities: []
+    context_window: 8192
+    dimensions: 3072
+    status: ga
+    verification_class: strict
+    doc_url: https://aistudio.google.com/docs/models/gemini-embedding-2
+    last_verified: "2026-12-23"
+  - provider: google
+    model_id: gemini-embedding-001
+    display_name: Gemini Embedding 001
+    aliases: []
+    family_id: gemini-embedding-001
+    family_display_name: Gemini Embedding 001
+    family_aliases: ["Gemini Embedding 001"]
+    family_priority: 10
+    modality: embed
+    capabilities: []
+    context_window: 2048
+    dimensions: 3072
+    status: ga
+    verification_class: strict
+    doc_url: https://aistudio.google.com/docs/models/gemini-embedding-001
+    last_verified: "2026-12-23"
+
+  - provider: google-vertex
+    model_id: veo-3.1-generate-001
+    display_name: Veo 3.1 on Vertex AI
+    aliases: []
+    family_id: veo-3.1
+    family_display_name: Veo 3.1
+    family_aliases: ["Veo 3.1"]
+    family_priority: 10
+    modality: video
+    capabilities: [text_to_video, image_to_video, last_frame, reference_images, native_audio]
+    output_formats: [mp4]
+    allowed_durations: [4, 6, 8]
+    aspect_ratios: ["16:9", "9:16"]
+    resolutions: [720p, 1080p, 4k]
+    cancelable: false
+    cost_tier: premium
+    latency_tier: best_quality
+    status: ga
+    verification_class: strict
+    doc_url: https://docs.cloud.google.com/gemini/platform/models/veo/3-1-generate
+    last_verified: "2026-12-23"
+  - provider: google-vertex
+    model_id: veo-3.1-fast-generate-001
+    display_name: Veo 3.1 Fast on Vertex AI
+    aliases: []
+    family_id: veo-3.1-fast
+    family_display_name: Veo 3.1 Fast
+    family_aliases: ["Veo 3.1 Fast"]
+    family_priority: 10
+    modality: video
+    capabilities: [text_to_video, image_to_video, last_frame, reference_images, native_audio]
+    output_formats: [mp4]
+    allowed_durations: [4, 6, 8]
+    aspect_ratios: ["16:9", "9:16"]
+    resolutions: [720p, 1080p]
+    cancelable: false
+    cost_tier: balanced
+    latency_tier: fast
+    status: ga
+    verification_class: strict
+    doc_url: https://docs.cloud.google.com/gemini/platform/models/veo/3-1-generate
+    last_verified: "2026-12-23"
 
   - provider: groq
-    model_id: llama-3.3-70b-versatile
-    display_name: Llama 3.3 70B Versatile on Groq
+    model_id: openai/gpt-oss-120b
+    display_name: GPT-OSS 120B on Groq
     aliases: []
-    family_id: llama-3.3-70b-versatile
-    family_display_name: Llama 3.3 70B Versatile
-    family_aliases: ["Llama 3.3 70B Versatile"]
+    family_id: gpt-oss-120b
+    family_display_name: GPT-OSS 120B
+    family_aliases: ["GPT-OSS 120B"]
     family_priority: 20
     modality: chat
-    capabilities: [streaming, function_calling]
+    capabilities: [streaming, function_calling, json_mode, reasoning]
+    context_window: 131072
+    max_output_tokens: 65536
+    cost_tier: low
+    latency_tier: fast
     status: ga
     verification_class: opt_in
-    doc_url: https://console.groq.com/docs/openai
-    last_verified: "2026-04-22"
+    doc_url: https://console.groq.com/docs/model/openai/gpt-oss-120b
+    last_verified: "2026-12-23"
+  - provider: groq
+    model_id: openai/gpt-oss-20b
+    display_name: GPT-OSS 20B on Groq
+    aliases: []
+    family_id: gpt-oss-20b
+    family_display_name: GPT-OSS 20B
+    family_aliases: ["GPT-OSS 20B"]
+    family_priority: 20
+    modality: chat
+    capabilities: [streaming, function_calling, json_mode, reasoning]
+    context_window: 131072
+    max_output_tokens: 65536
+    cost_tier: low
+    latency_tier: fast
+    status: ga
+    verification_class: opt_in
+    doc_url: https://console.groq.com/docs/model/openai/gpt-oss-20b
+    last_verified: "2026-12-23"
 
   - provider: mistral
-    model_id: mistral-small-latest
+    model_id: mistral-large-4-0
+    display_name: Mistral Large 4
+    aliases: []
+    family_id: mistral-large-4-0
+    family_display_name: Mistral Large 4
+    family_aliases: ["Mistral Large 4"]
+    family_priority: 10
+    modality: chat
+    capabilities: [streaming, function_calling, vision, json_mode, reasoning]
+    context_window: 1000000
+    max_output_tokens: 1000000
+    cost_tier: low
+    latency_tier: best_quality
+    status: ga
+    verification_class: opt_in
+    doc_url: https://docs.mistral.ai/models/mistral-large-4-0
+    last_verified: "2026-12-23"
+  - provider: mistral
+    model_id: mistral-small-2603
     display_name: Mistral Small 4
-    aliases: ["Mistral Small 4"]
-    family_id: mistral-small-4
+    aliases: []
+    family_id: mistral-small-2603
     family_display_name: Mistral Small 4
     family_aliases: ["Mistral Small 4"]
     family_priority: 10
     modality: chat
-    capabilities: [streaming, function_calling]
+    capabilities: [streaming, function_calling, vision, json_mode, reasoning]
+    context_window: 256000
+    max_output_tokens: 256000
+    cost_tier: low
+    latency_tier: balanced
     status: ga
     verification_class: opt_in
-    doc_url: https://docs.mistral.ai/getting-started/quickstarts/studio/activate-and-generate-api-key
-    last_verified: "2026-04-22"
+    doc_url: https://docs.mistral.ai/models/mistral-small-4-0-26-03
+    last_verified: "2026-12-23"
   - provider: mistral
-    model_id: mistral-medium-latest
-    display_name: Mistral Medium Latest
+    model_id: ministral-14b-2512
+    display_name: Ministral 3 14B
     aliases: []
-    family_id: mistral-medium-latest
-    family_display_name: Mistral Medium Latest
-    family_aliases: ["Mistral Medium Latest"]
-    family_priority: 10
-    modality: chat
-    capabilities: [streaming, function_calling]
-    status: ga
-    verification_class: opt_in
-    doc_url: https://docs.mistral.ai/api
-    last_verified: "2026-04-22"
-
-  - provider: nvidia
-    model_id: nvidia/Llama-3_3-Nemotron-Super-49B-v1_5
-    display_name: Llama Nemotron Super 49B on NVIDIA
-    aliases: ["Llama Nemotron Super 49B"]
-    family_id: llama-nemotron-super-49b
-    family_display_name: Llama Nemotron Super 49B
-    family_aliases: ["Llama Nemotron Super 49B"]
-    family_priority: 10
-    modality: chat
-    capabilities: [streaming, function_calling]
-    cost_tier: balanced
-    latency_tier: fast
-    status: ga
-    verification_class: opt_in
-    doc_url: https://docs.api.nvidia.com/nim/reference/nvidia-llama-3_3-nemotron-super-49b-v1_5
-    last_verified: "2026-04-22"
-  - provider: nvidia
-    model_id: nvidia/NVIDIA-Nemotron-Nano-9B-v2
-    display_name: NVIDIA Nemotron Nano 9B v2
-    aliases: ["NVIDIA Nemotron Nano 9B V2"]
-    family_id: nvidia-nemotron-nano-9b-v2
-    family_display_name: NVIDIA Nemotron Nano 9B V2
-    family_aliases: ["NVIDIA Nemotron Nano 9B V2"]
-    family_priority: 10
-    modality: chat
-    capabilities: [streaming, function_calling]
-    cost_tier: low
-    latency_tier: fast
-    status: ga
-    verification_class: opt_in
-    doc_url: https://docs.api.nvidia.com/nim/reference/nvidia-nvidia-nemotron-nano-9b-v2
-    last_verified: "2026-04-22"
-  - provider: nvidia
-    model_id: nvidia/Llama-3.1-Nemotron-Nano-4B-v1.1
-    display_name: NVIDIA Nemotron 3 Nano 4B
-    aliases: ["NVIDIA Nemotron 3 Nano 4B"]
-    family_id: nvidia-nemotron-3-nano-4b
-    family_display_name: NVIDIA Nemotron 3 Nano 4B
-    family_aliases: ["NVIDIA Nemotron 3 Nano 4B"]
-    family_priority: 10
-    modality: chat
-    capabilities: [streaming, function_calling]
-    cost_tier: low
-    latency_tier: fast
-    status: ga
-    verification_class: opt_in
-    doc_url: https://docs.api.nvidia.com/nim/reference/nvidia-llama-3_1-nemotron-nano-4b-v1_1
-    last_verified: "2026-04-22"
-  - provider: nvidia
-    model_id: nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-BF16
-    display_name: Nemotron 3 Super 120B A12B on NVIDIA
-    aliases: []
-    family_id: nvidia-nemotron-3-super-120b-a12b
-    family_display_name: Nemotron 3 Super 120B A12B
-    family_aliases: ["Nemotron 3 Super 120B A12B"]
-    family_priority: 10
-    modality: chat
-    capabilities: [streaming, function_calling]
-    cost_tier: premium
-    latency_tier: balanced
-    status: ga
-    verification_class: opt_in
-    doc_url: https://docs.api.nvidia.com/nim/reference/nvidia-nemotron-3-super-120b-a12b
-    last_verified: "2026-04-22"
-  - provider: nvidia
-    model_id: nvidia/llama-nemotron-embed-1b-v2
-    display_name: Llama Nemotron Embed 1B v2 on NVIDIA
-    aliases: ["Llama Nemotron Embed 1B V2", "NVIDIA Llama Nemotron Embed 1B V2"]
-    family_id: llama-nemotron-embed-1b-v2
-    family_display_name: Llama Nemotron Embed 1B V2
-    family_aliases: ["Llama Nemotron Embed 1B V2", "NVIDIA Llama Nemotron Embed 1B V2"]
-    family_priority: 10
-    modality: embed
-    capabilities: []
-    cost_tier: balanced
-    latency_tier: fast
-    status: ga
-    verification_class: opt_in
-    doc_url: https://docs.api.nvidia.com/nim/reference/nvidia-llama-nemotron-embed-1b-v2
-    last_verified: "2026-04-22"
-
-  - provider: ollama
-    model_id: llama3
-    display_name: Llama 3
-    aliases: []
-    family_id: llama-3
-    family_display_name: Llama 3
-    family_aliases: ["Llama 3"]
-    family_priority: 30
-    modality: chat
-    capabilities: [streaming]
-    status: ga
-    verification_class: opt_in
-    doc_url: https://ollama.com/library/llama3
-    last_verified: "2026-04-22"
-
-  - provider: openai
-    model_id: gpt-5.5
-    display_name: GPT-5.5
-    aliases: ["GPT-5.5"]
-    family_id: gpt-5.5
-    family_display_name: GPT-5.5
-    family_aliases: ["GPT-5.5"]
-    family_priority: 10
-    modality: chat
-    capabilities: [streaming, function_calling, vision, json_mode, reasoning]
-    cost_tier: premium
-    latency_tier: best_quality
-    status: ga
-    verification_class: strict
-    doc_url: https://developers.openai.com/api/docs/models
-    last_verified: "2026-04-24"
-  - provider: openai
-    model_id: gpt-5.4
-    display_name: GPT-5.4
-    aliases: ["GPT-5.4"]
-    family_id: gpt-5.4
-    family_display_name: GPT-5.4
-    family_aliases: ["GPT-5.4"]
-    family_priority: 10
-    modality: chat
-    capabilities: [streaming, function_calling, vision, json_mode, reasoning]
-    cost_tier: premium
-    latency_tier: best_quality
-    status: ga
-    verification_class: strict
-    doc_url: https://platform.openai.com/docs/models
-    last_verified: "2026-04-22"
-  - provider: openai
-    model_id: gpt-5.4-mini
-    display_name: GPT-5.4 mini
-    aliases: ["GPT-5.4 mini"]
-    family_id: gpt-5.4-mini
-    family_display_name: GPT-5.4 mini
-    family_aliases: ["GPT-5.4 mini"]
-    family_priority: 10
-    modality: chat
-    capabilities: [streaming, function_calling, vision, json_mode, reasoning]
-    cost_tier: balanced
-    latency_tier: balanced
-    status: ga
-    verification_class: strict
-    doc_url: https://platform.openai.com/docs/models
-    last_verified: "2026-04-22"
-  - provider: openrouter
-    model_id: openai/gpt-5.4-mini
-    display_name: GPT-5.4 mini on OpenRouter
-    aliases: []
-    family_id: gpt-5.4-mini
-    family_display_name: GPT-5.4 mini
-    family_aliases: ["GPT-5.4 mini"]
-    family_priority: 20
-    modality: chat
-    capabilities: [streaming, function_calling]
-    cost_tier: balanced
-    latency_tier: balanced
-    status: preview
-    verification_class: opt_in
-    doc_url: https://openrouter.ai/docs/api/reference/overview/
-    last_verified: "2026-04-22"
-  - provider: openai
-    model_id: gpt-5.4-nano
-    display_name: GPT-5.4 nano
-    aliases: ["GPT-5.4 nano"]
-    family_id: gpt-5.4-nano
-    family_display_name: GPT-5.4 nano
-    family_aliases: ["GPT-5.4 nano"]
-    family_priority: 10
-    modality: chat
-    capabilities: [streaming, function_calling, vision, json_mode, reasoning]
-    cost_tier: low
-    latency_tier: fast
-    status: ga
-    verification_class: strict
-    doc_url: https://platform.openai.com/docs/models
-    last_verified: "2026-04-22"
-  - provider: openai
-    model_id: gpt-5.3-codex
-    display_name: GPT-5.3 Codex
-    aliases: ["GPT-5.3 Codex"]
-    family_id: gpt-5.3-codex
-    family_display_name: GPT-5.3 Codex
-    family_aliases: ["GPT-5.3 Codex"]
-    family_priority: 10
-    modality: chat
-    capabilities: [streaming, function_calling, reasoning]
-    status: ga
-    verification_class: strict
-    doc_url: https://platform.openai.com/docs/models
-    last_verified: "2026-04-22"
-  - provider: openai
-    model_id: gpt-4o
-    display_name: GPT-4o
-    aliases: []
-    family_id: gpt-4o
-    family_display_name: GPT-4o
-    family_aliases: ["GPT-4o"]
-    family_priority: 10
-    modality: chat
-    capabilities: [streaming, function_calling, vision, json_mode, audio_input, audio_output]
-    status: ga
-    verification_class: strict
-    doc_url: https://platform.openai.com/docs/models
-    last_verified: "2026-04-22"
-  - provider: openai
-    model_id: gpt-4o-mini
-    display_name: GPT-4o mini
-    aliases: []
-    family_id: gpt-4o-mini
-    family_display_name: GPT-4o mini
-    family_aliases: ["GPT-4o mini"]
+    family_id: ministral-14b-2512
+    family_display_name: Ministral 3 14B
+    family_aliases: ["Ministral 3 14B"]
     family_priority: 10
     modality: chat
     capabilities: [streaming, function_calling, vision, json_mode]
+    context_window: 256000
+    max_output_tokens: 256000
+    cost_tier: low
+    latency_tier: fast
+    status: ga
+    verification_class: opt_in
+    doc_url: https://docs.mistral.ai/models/ministral-3-14b-25-12
+    last_verified: "2026-12-23"
+  - provider: mistral
+    model_id: ministral-8b-2512
+    display_name: Ministral 3 8B
+    aliases: []
+    family_id: ministral-8b-2512
+    family_display_name: Ministral 3 8B
+    family_aliases: ["Ministral 3 8B"]
+    family_priority: 10
+    modality: chat
+    capabilities: [streaming, function_calling, vision, json_mode]
+    context_window: 256000
+    max_output_tokens: 256000
+    cost_tier: low
+    latency_tier: fast
+    status: ga
+    verification_class: opt_in
+    doc_url: https://docs.mistral.ai/models/ministral-3-8b-25-12
+    last_verified: "2026-12-23"
+
+  - provider: nvidia
+    model_id: nvidia/nemotron-3.5-super-vl-120b-a12b
+    display_name: Nemotron 3.5 Super VL
+    aliases: []
+    family_id: nemotron-3.5-super-vl
+    family_display_name: Nemotron 3.5 Super VL
+    family_aliases: ["Nemotron 3.5 Super VL"]
+    family_priority: 20
+    modality: chat
+    capabilities: [streaming, function_calling, vision, json_mode, reasoning]
+    context_window: 1000000
+    max_output_tokens: 131072
+    cost_tier: low
+    latency_tier: balanced
+    status: ga
+    verification_class: opt_in
+    doc_url: https://build.nvidia.com/nvidia/nemotron-3.5-super-vl-120b-a12b/modelcard
+    last_verified: "2026-12-23"
+
+  - provider: ollama
+    model_id: gemma4
+    display_name: Gemma 4 on Ollama
+    aliases: []
+    family_id: gemma-4
+    family_display_name: Gemma 4
+    family_aliases: ["Gemma 4"]
+    family_priority: 30
+    modality: chat
+    capabilities: [streaming, function_calling, vision, json_mode, reasoning]
+    context_window: 131072
+    max_output_tokens: 131072
+    cost_tier: low
+    status: ga
+    verification_class: opt_in
+    doc_url: https://ollama.com/library/gemma4
+    last_verified: "2026-12-23"
+  - provider: ollama
+    model_id: gpt-oss
+    display_name: GPT-OSS 20B on Ollama
+    aliases: []
+    family_id: gpt-oss-20b
+    family_display_name: GPT-OSS 20B
+    family_aliases: ["GPT-OSS 20B"]
+    family_priority: 30
+    modality: chat
+    capabilities: [streaming, function_calling, json_mode, reasoning]
+    context_window: 131072
+    max_output_tokens: 131072
+    cost_tier: low
+    status: ga
+    verification_class: opt_in
+    doc_url: https://ollama.com/library/gpt-oss
+    last_verified: "2026-12-23"
+
+  - provider: openai
+    model_id: gpt-6.3-astra
+    display_name: GPT-6.3 Astra
+    aliases: []
+    family_id: gpt-6.3-astra
+    family_display_name: GPT-6.3 Astra
+    family_aliases: ["GPT-6.3 Astra"]
+    family_priority: 10
+    modality: chat
+    capabilities: [streaming, function_calling, vision, json_mode, reasoning, audio_input, pdf_input, document_input, file_reference]
+    context_window: 1050000
+    max_output_tokens: 128000
+    cost_tier: premium
+    latency_tier: best_quality
     status: ga
     verification_class: strict
-    doc_url: https://platform.openai.com/docs/models
-    last_verified: "2026-04-22"
+    doc_url: https://developers.openai.com/api/docs/models/gpt-6.3-astra
+    last_verified: "2026-12-23"
+  - provider: openai
+    model_id: gpt-6.2-sol
+    display_name: GPT-6.2 Sol
+    aliases: []
+    family_id: gpt-6.2-sol
+    family_display_name: GPT-6.2 Sol
+    family_aliases: ["GPT-6.2 Sol"]
+    family_priority: 10
+    modality: chat
+    capabilities: [streaming, function_calling, vision, json_mode, reasoning, pdf_input, document_input, file_reference]
+    context_window: 1050000
+    max_output_tokens: 128000
+    cost_tier: balanced
+    latency_tier: balanced
+    status: ga
+    verification_class: strict
+    doc_url: https://developers.openai.com/api/docs/models/gpt-6.2-sol
+    last_verified: "2026-12-23"
+  - provider: openai
+    model_id: gpt-6.1-terra
+    display_name: GPT-6.1 Terra
+    aliases: []
+    family_id: gpt-6.1-terra
+    family_display_name: GPT-6.1 Terra
+    family_aliases: ["GPT-6.1 Terra"]
+    family_priority: 10
+    modality: chat
+    capabilities: [streaming, function_calling, vision, json_mode, reasoning, pdf_input, document_input, file_reference]
+    context_window: 1050000
+    max_output_tokens: 128000
+    cost_tier: balanced
+    latency_tier: fast
+    status: ga
+    verification_class: strict
+    doc_url: https://developers.openai.com/api/docs/models/gpt-6.1-terra
+    last_verified: "2026-12-23"
+  - provider: openai
+    model_id: gpt-6-luna
+    display_name: GPT-6 Luna
+    aliases: []
+    family_id: gpt-6-luna
+    family_display_name: GPT-6 Luna
+    family_aliases: ["GPT-6 Luna"]
+    family_priority: 10
+    modality: chat
+    capabilities: [streaming, function_calling, vision, json_mode, reasoning, pdf_input, document_input, file_reference]
+    context_window: 1050000
+    max_output_tokens: 128000
+    cost_tier: low
+    latency_tier: fast
+    status: ga
+    verification_class: strict
+    doc_url: https://developers.openai.com/api/docs/models/gpt-6-luna
+    last_verified: "2026-12-23"
+  - provider: openai
+    model_id: gpt-5.6-sol
+    display_name: GPT-5.6 Sol
+    aliases: []
+    family_id: gpt-5.6-sol
+    family_display_name: GPT-5.6 Sol
+    family_aliases: ["GPT-5.6 Sol"]
+    family_priority: 10
+    modality: chat
+    capabilities: [streaming, function_calling, vision, json_mode, reasoning, pdf_input, document_input, file_reference]
+    context_window: 1050000
+    max_output_tokens: 128000
+    cost_tier: premium
+    latency_tier: best_quality
+    status: ga
+    verification_class: strict
+    doc_url: https://developers.openai.com/api/docs/models/gpt-5.6-sol
+    last_verified: "2026-12-23"
+  - provider: openai
+    model_id: gpt-5.5
+    display_name: GPT-5.5
+    aliases: []
+    family_id: gpt-5.5
+    family_display_name: GPT-5.5
+    family_aliases: [GPT-5.5]
+    family_priority: 10
+    modality: chat
+    capabilities: [streaming, function_calling, vision, json_mode, reasoning, pdf_input, document_input, file_reference]
+    context_window: 1050000
+    max_output_tokens: 128000
+    cost_tier: premium
+    latency_tier: best_quality
+    status: ga
+    verification_class: strict
+    doc_url: https://developers.openai.com/api/docs/models/gpt-5.5
+    last_verified: "2026-12-23"
+  - provider: openai
+    model_id: gpt-5.4
+    display_name: GPT-5.4
+    aliases: []
+    family_id: gpt-5.4
+    family_display_name: GPT-5.4
+    family_aliases: [GPT-5.4]
+    family_priority: 10
+    modality: chat
+    capabilities: [streaming, function_calling, vision, json_mode, reasoning, pdf_input, document_input, file_reference]
+    context_window: 1050000
+    max_output_tokens: 128000
+    cost_tier: balanced
+    latency_tier: balanced
+    status: ga
+    verification_class: strict
+    doc_url: https://developers.openai.com/api/docs/models/gpt-5.4
+    last_verified: "2026-12-23"
+  - provider: openai
+    model_id: gpt-5.4-mini
+    display_name: GPT-5.4 mini
+    aliases: []
+    family_id: gpt-5.4-mini
+    family_display_name: GPT-5.4 mini
+    family_aliases: ["GPT-5.4 mini"]
+    family_priority: 10
+    modality: chat
+    capabilities: [streaming, function_calling, vision, json_mode, reasoning, pdf_input, document_input, file_reference]
+    context_window: 400000
+    max_output_tokens: 128000
+    cost_tier: balanced
+    latency_tier: fast
+    status: ga
+    verification_class: strict
+    doc_url: https://developers.openai.com/api/docs/models/gpt-5.4-mini
+    last_verified: "2026-12-23"
   - provider: openai
     model_id: text-embedding-3-small
     display_name: text-embedding-3-small
@@ -546,10 +1207,13 @@ models:
     family_priority: 10
     modality: embed
     capabilities: []
+    context_window: 8192
+    dimensions: 1536
+    cost_tier: low
     status: ga
     verification_class: strict
-    doc_url: https://platform.openai.com/docs/guides/embeddings
-    last_verified: "2026-04-22"
+    doc_url: https://developers.openai.com/api/docs/models/text-embedding-3-small
+    last_verified: "2026-12-23"
   - provider: openai
     model_id: text-embedding-3-large
     display_name: text-embedding-3-large
@@ -560,146 +1224,226 @@ models:
     family_priority: 10
     modality: embed
     capabilities: []
-    cost_tier: premium
-    latency_tier: balanced
+    context_window: 8192
+    dimensions: 3072
+    cost_tier: balanced
     status: ga
     verification_class: strict
-    doc_url: https://platform.openai.com/docs/guides/embeddings
-    last_verified: "2026-04-22"
+    doc_url: https://developers.openai.com/api/docs/models/text-embedding-3-large
+    last_verified: "2026-12-23"
   - provider: openai
-    model_id: gpt-image-2
-    display_name: GPT Image 2
+    model_id: gpt-image-2.6-sunburst
+    display_name: GPT-Image-2.6 Sunburst
     aliases: []
-    family_id: gpt-image-2
-    family_display_name: GPT Image 2
-    family_aliases: ["GPT Image 2"]
+    family_id: gpt-image-2.6-sunburst
+    family_display_name: GPT-Image-2.6 Sunburst
+    family_aliases: ["GPT-Image-2.6 Sunburst"]
     family_priority: 10
     modality: image
     capabilities: [generation, editing]
-    cost_tier: premium
-    latency_tier: balanced
-    status: ga
-    verification_class: strict
-    doc_url: https://developers.openai.com/api/docs/models/gpt-image-2
-    last_verified: "2026-04-24"
-  - provider: openai
-    model_id: gpt-image-1
-    display_name: GPT Image 1
-    aliases: []
-    family_id: gpt-image-1
-    family_display_name: GPT Image 1
-    family_aliases: ["GPT Image 1"]
-    family_priority: 10
-    modality: image
-    capabilities: [generation, editing]
-    status: ga
-    verification_class: strict
-    doc_url: https://platform.openai.com/docs/guides/images
-    last_verified: "2026-04-22"
-  - provider: openai
-    model_id: dall-e-3
-    display_name: DALL-E 3
-    aliases: ["DALL-E 3"]
-    family_id: dall-e-3
-    family_display_name: DALL-E 3
-    family_aliases: ["DALL-E 3"]
-    family_priority: 10
-    modality: image
-    capabilities: [generation]
-    cost_tier: premium
-    latency_tier: balanced
-    status: ga
-    verification_class: strict
-    doc_url: https://platform.openai.com/docs/guides/images
-    last_verified: "2026-04-22"
-  - provider: openai
-    model_id: tts-1
-    display_name: TTS 1
-    aliases: []
-    family_id: tts-1
-    family_display_name: TTS 1
-    family_aliases: []
-    family_priority: 10
-    modality: voice
-    capabilities: [tts]
-    status: ga
-    verification_class: strict
-    doc_url: https://platform.openai.com/docs/guides/text-to-speech
-    last_verified: "2026-04-22"
-  - provider: openai
-    model_id: tts-1-hd
-    display_name: TTS 1 HD
-    aliases: []
-    family_id: tts-1-hd
-    family_display_name: TTS 1 HD
-    family_aliases: []
-    family_priority: 10
-    modality: voice
-    capabilities: [tts]
-    cost_tier: premium
+    output_formats: [png, jpeg, webp]
+    cost_tier: balanced
     latency_tier: best_quality
     status: ga
     verification_class: strict
-    doc_url: https://platform.openai.com/docs/guides/text-to-speech
-    last_verified: "2026-04-22"
+    doc_url: https://developers.openai.com/api/docs/models/gpt-image-2.6-sunburst
+    last_verified: "2026-12-23"
   - provider: openai
-    model_id: whisper-1
-    display_name: Whisper 1
+    model_id: gpt-image-2.6-flare
+    display_name: GPT-Image-2.6 Flare
     aliases: []
-    family_id: whisper-1
-    family_display_name: Whisper 1
-    family_aliases: []
+    family_id: gpt-image-2.6-flare
+    family_display_name: GPT-Image-2.6 Flare
+    family_aliases: ["GPT-Image-2.6 Flare"]
+    family_priority: 10
+    modality: image
+    capabilities: [generation, editing]
+    output_formats: [png, jpeg, webp]
+    cost_tier: balanced
+    latency_tier: fast
+    status: ga
+    verification_class: strict
+    doc_url: https://developers.openai.com/api/docs/models/gpt-image-2.6-flare
+    last_verified: "2026-12-23"
+  - provider: openai
+    model_id: gpt-transcribe
+    display_name: GPT-Transcribe
+    aliases: []
+    family_id: gpt-transcribe
+    family_display_name: GPT-Transcribe
+    family_aliases: [GPT-Transcribe]
     family_priority: 10
     modality: voice
     capabilities: [stt]
+    formats: [flac, mp3, mp4, mpeg, mpga, m4a, ogg, wav, webm]
     status: ga
     verification_class: strict
-    doc_url: https://platform.openai.com/docs/guides/speech-to-text
-    last_verified: "2026-04-22"
+    doc_url: https://developers.openai.com/api/docs/models/gpt-transcribe
+    last_verified: "2026-12-23"
+  # OpenAI shuts Whisper down on 2027-02-26. It stays until then because no other
+  # model that Polaris serves returns captions or timestamps.
   - provider: openai
-    model_id: gpt-4o-audio
-    display_name: GPT-4o Audio
+    model_id: whisper-1
+    display_name: Whisper
     aliases: []
-    family_id: gpt-4o-audio
-    family_display_name: GPT-4o Audio
-    family_aliases: ["GPT-4o Audio"]
+    family_id: whisper-1
+    family_display_name: Whisper
+    family_aliases: [Whisper]
+    family_priority: 10
+    modality: voice
+    capabilities: [stt]
+    formats: [flac, mp3, mp4, mpeg, mpga, m4a, ogg, wav, webm]
+    status: ga
+    verification_class: strict
+    doc_url: https://developers.openai.com/api/docs/models/whisper-1
+    last_verified: "2026-12-23"
+  - provider: openai
+    model_id: gpt-realtime-2.1
+    display_name: GPT-Realtime-2.1
+    aliases: []
+    family_id: gpt-realtime-2.1
+    family_display_name: GPT-Realtime-2.1
+    family_aliases: [GPT-Realtime-2.1]
     family_priority: 10
     modality: audio
     capabilities: [audio_input, audio_output]
-    status: ga
-    verification_class: strict
-    doc_url: https://platform.openai.com/docs/guides/realtime
-    last_verified: "2026-04-22"
-  - provider: openai
-    model_id: sora-2
-    display_name: Sora 2
-    aliases: []
-    family_id: sora-2
-    family_display_name: Sora 2
-    family_aliases: ["Sora 2"]
-    family_priority: 10
-    modality: video
-    capabilities: [text_to_video, image_to_video, native_audio]
-    status: ga
-    verification_class: strict
-    doc_url: https://platform.openai.com/docs/guides/video-generation
-    last_verified: "2026-04-22"
-  - provider: openai
-    model_id: sora-2-pro
-    display_name: Sora 2 Pro
-    aliases: []
-    family_id: sora-2-pro
-    family_display_name: Sora 2 Pro
-    family_aliases: ["Sora 2 Pro"]
-    family_priority: 10
-    modality: video
-    capabilities: [text_to_video, image_to_video, native_audio]
+    context_window: 128000
+    max_output_tokens: 32000
+    voices: [alloy, ash, ballad, coral, echo, sage, shimmer, verse, marin, cedar]
     cost_tier: premium
     latency_tier: best_quality
     status: ga
     verification_class: strict
-    doc_url: https://platform.openai.com/docs/guides/video-generation
-    last_verified: "2026-04-22"
+    doc_url: https://developers.openai.com/api/docs/models/gpt-realtime-2.1
+    last_verified: "2026-12-23"
+  - provider: openai
+    model_id: gpt-realtime-2.1-mini
+    display_name: GPT-Realtime-2.1 mini
+    aliases: []
+    family_id: gpt-realtime-2.1-mini
+    family_display_name: GPT-Realtime-2.1 mini
+    family_aliases: ["GPT-Realtime-2.1 mini"]
+    family_priority: 10
+    modality: audio
+    capabilities: [audio_input, audio_output]
+    context_window: 128000
+    max_output_tokens: 32000
+    voices: [alloy, ash, ballad, coral, echo, sage, shimmer, verse, marin, cedar]
+    cost_tier: balanced
+    latency_tier: fast
+    status: ga
+    verification_class: strict
+    doc_url: https://developers.openai.com/api/docs/models/gpt-realtime-2.1-mini
+    last_verified: "2026-12-23"
+
+  - provider: openrouter
+    model_id: openai/gpt-6.2-sol
+    display_name: GPT-6.2 Sol on OpenRouter
+    aliases: []
+    family_id: gpt-6.2-sol
+    family_display_name: GPT-6.2 Sol
+    family_aliases: ["GPT-6.2 Sol"]
+    family_priority: 20
+    modality: chat
+    capabilities: [streaming, function_calling, vision, json_mode, reasoning, pdf_input]
+    context_window: 1050000
+    max_output_tokens: 128000
+    cost_tier: balanced
+    latency_tier: balanced
+    status: ga
+    verification_class: opt_in
+    doc_url: https://openrouter.ai/openai/gpt-6.2-sol
+    last_verified: "2026-12-23"
+  - provider: openrouter
+    model_id: openai/gpt-6-luna
+    display_name: GPT-6 Luna on OpenRouter
+    aliases: []
+    family_id: gpt-6-luna
+    family_display_name: GPT-6 Luna
+    family_aliases: ["GPT-6 Luna"]
+    family_priority: 20
+    modality: chat
+    capabilities: [streaming, function_calling, vision, json_mode, reasoning, pdf_input]
+    context_window: 1050000
+    max_output_tokens: 128000
+    cost_tier: low
+    latency_tier: fast
+    status: ga
+    verification_class: opt_in
+    doc_url: https://openrouter.ai/openai/gpt-6-luna
+    last_verified: "2026-12-23"
+  - provider: openrouter
+    model_id: anthropic/claude-opus-5.6
+    display_name: Claude Opus 5.6 on OpenRouter
+    aliases: []
+    family_id: claude-opus-5-6
+    family_display_name: Claude Opus 5.6
+    family_aliases: ["Claude Opus 5.6"]
+    family_priority: 20
+    modality: chat
+    capabilities: [streaming, function_calling, vision, json_mode, reasoning, pdf_input]
+    context_window: 1000000
+    max_output_tokens: 128000
+    cost_tier: premium
+    latency_tier: best_quality
+    status: ga
+    verification_class: opt_in
+    doc_url: https://openrouter.ai/anthropic/claude-opus-5.6
+    last_verified: "2026-12-23"
+  - provider: openrouter
+    model_id: anthropic/claude-sonnet-5.6
+    display_name: Claude Sonnet 5.6 on OpenRouter
+    aliases: []
+    family_id: claude-sonnet-5-6
+    family_display_name: Claude Sonnet 5.6
+    family_aliases: ["Claude Sonnet 5.6"]
+    family_priority: 20
+    modality: chat
+    capabilities: [streaming, function_calling, vision, json_mode, reasoning, pdf_input]
+    context_window: 1000000
+    max_output_tokens: 128000
+    cost_tier: balanced
+    latency_tier: balanced
+    status: ga
+    verification_class: opt_in
+    doc_url: https://openrouter.ai/anthropic/claude-sonnet-5.6
+    last_verified: "2026-12-23"
+  - provider: openrouter
+    model_id: google/gemini-4-carbon
+    display_name: Gemini Carbon on OpenRouter
+    aliases: []
+    family_id: gemini-4-carbon
+    family_display_name: Gemini Carbon
+    family_aliases: ["Gemini Carbon"]
+    family_priority: 20
+    modality: chat
+    capabilities: [streaming, function_calling, vision, json_mode, reasoning, audio_input, pdf_input]
+    context_window: 1048576
+    max_output_tokens: 943718
+    cost_tier: premium
+    latency_tier: best_quality
+    status: ga
+    verification_class: opt_in
+    doc_url: https://openrouter.ai/google/gemini-4-carbon
+    last_verified: "2026-12-23"
+  - provider: openrouter
+    model_id: x-ai/grok-4.7
+    display_name: Grok 4.7 on OpenRouter
+    aliases: []
+    family_id: grok-4.7
+    family_display_name: Grok 4.7
+    family_aliases: ["Grok 4.7"]
+    family_priority: 20
+    modality: chat
+    capabilities: [streaming, function_calling, vision, json_mode, reasoning, pdf_input]
+    context_window: 500000
+    max_output_tokens: 450000
+    cost_tier: balanced
+    latency_tier: best_quality
+    status: ga
+    verification_class: opt_in
+    doc_url: https://openrouter.ai/x-ai/grok-4.7
+    last_verified: "2026-12-23"
 
   - provider: qwen
     model_id: qwen3-max-preview
@@ -829,487 +1573,156 @@ models:
     last_verified: "2026-04-22"
 
   - provider: replicate
-    model_id: minimax/video-01
-    display_name: MiniMax Video 01 on Replicate
-    aliases: ["MiniMax Video 01 on Replicate", "Replicate MiniMax Video 01"]
-    family_id: minimax-video-01
-    family_display_name: MiniMax Video 01
-    family_aliases: ["MiniMax Video 01"]
+    model_id: google/veo-3.1
+    display_name: Veo 3.1 on Replicate
+    aliases: []
+    family_id: veo-3.1
+    family_display_name: Veo 3.1
+    family_aliases: ["Veo 3.1"]
     family_priority: 20
     modality: video
-    capabilities: [text_to_video, image_to_video]
+    capabilities: [text_to_video, image_to_video, last_frame, reference_images, native_audio]
+    output_formats: [mp4]
+    cancelable: true
+    allowed_durations: [4, 6, 8]
+    aspect_ratios: ["16:9", "9:16"]
+    resolutions: [720p, 1080p]
+    cost_tier: premium
+    latency_tier: best_quality
     status: ga
     verification_class: opt_in
-    doc_url: https://replicate.com/minimax/video-01
-    last_verified: "2026-04-22"
+    doc_url: https://replicate.com/google/veo-3.1
+    last_verified: "2026-12-23"
+  - provider: replicate
+    model_id: google/veo-3.1-fast
+    display_name: Veo 3.1 Fast on Replicate
+    aliases: []
+    family_id: veo-3.1-fast
+    family_display_name: Veo 3.1 Fast
+    family_aliases: ["Veo 3.1 Fast"]
+    family_priority: 20
+    modality: video
+    capabilities: [text_to_video, image_to_video, last_frame, native_audio]
+    output_formats: [mp4]
+    cancelable: true
+    allowed_durations: [4, 6, 8]
+    aspect_ratios: ["16:9", "9:16"]
+    resolutions: [720p, 1080p]
+    cost_tier: balanced
+    latency_tier: fast
+    status: ga
+    verification_class: opt_in
+    doc_url: https://replicate.com/google/veo-3.1-fast
+    last_verified: "2026-12-23"
   - provider: replicate
     model_id: minimax/hailuo-02
     display_name: MiniMax Hailuo 02 on Replicate
-    aliases: ["MiniMax Hailuo 02 on Replicate", "Replicate Hailuo 02"]
+    aliases: []
     family_id: minimax-hailuo-02
     family_display_name: MiniMax Hailuo 02
     family_aliases: ["MiniMax Hailuo 02"]
     family_priority: 20
     modality: video
-    capabilities: [text_to_video, image_to_video]
+    capabilities: [text_to_video, image_to_video, last_frame]
+    output_formats: [mp4]
+    cancelable: true
+    allowed_durations: [6, 10]
+    resolutions: [768p, 1080p]
+    cost_tier: low
+    latency_tier: balanced
     status: ga
     verification_class: opt_in
     doc_url: https://replicate.com/minimax/hailuo-02
-    last_verified: "2026-04-22"
+    last_verified: "2026-12-23"
 
   - provider: together
-    model_id: meta-llama/Llama-3.3-70B-Instruct-Turbo
-    display_name: Llama 3.3 70B Instruct Turbo on Together
+    model_id: moonshotai/Kimi-K3.1-Pro
+    display_name: Kimi K3.1 Pro on Together
     aliases: []
-    family_id: llama-3.3-70b-instruct-turbo
-    family_display_name: Llama 3.3 70B Instruct Turbo
-    family_aliases: ["Llama 3.3 70B Instruct Turbo"]
+    family_id: kimi-k3.1-pro
+    family_display_name: Kimi K3.1 Pro
+    family_aliases: ["Kimi K3.1 Pro"]
     family_priority: 20
     modality: chat
-    capabilities: [streaming, function_calling]
+    capabilities: [streaming, function_calling, vision, json_mode, reasoning]
+    context_window: 1048576
+    max_output_tokens: 1048576
+    cost_tier: balanced
+    latency_tier: balanced
     status: ga
     verification_class: opt_in
-    doc_url: https://docs.together.ai/docs/openai-api-compatibility
-    last_verified: "2026-04-22"
+    doc_url: https://docs.together.ai/docs/serverless-models
+    last_verified: "2026-12-23"
+  - provider: together
+    model_id: zai-org/GLM-5.3
+    display_name: GLM-5.3 on Together
+    aliases: []
+    family_id: glm-5.3
+    family_display_name: GLM-5.3
+    family_aliases: [GLM-5.3]
+    family_priority: 20
+    modality: chat
+    capabilities: [streaming, function_calling, json_mode, reasoning]
+    context_window: 1048575
+    max_output_tokens: 1048575
+    cost_tier: balanced
+    latency_tier: balanced
+    status: ga
+    verification_class: opt_in
+    doc_url: https://docs.together.ai/docs/serverless-models
+    last_verified: "2026-12-23"
+  - provider: together
+    model_id: zai-org/GLM-5.3-Flash
+    display_name: GLM-5.3 Flash on Together
+    aliases: []
+    family_id: glm-5.3-flash
+    family_display_name: GLM-5.3 Flash
+    family_aliases: ["GLM-5.3 Flash"]
+    family_priority: 20
+    modality: chat
+    capabilities: [streaming, function_calling, json_mode, reasoning]
+    context_window: 1048575
+    max_output_tokens: 1048575
+    cost_tier: low
+    latency_tier: fast
+    status: ga
+    verification_class: opt_in
+    doc_url: https://docs.together.ai/docs/serverless-models
+    last_verified: "2026-12-23"
 
   - provider: xai
-    model_id: grok-4.20-reasoning
-    display_name: Grok 4.20
-    aliases: ["Grok 4.20"]
-    family_id: grok-4.20
-    family_display_name: Grok 4.20
-    family_aliases: ["Grok 4.20"]
-    family_priority: 10
-    modality: chat
-    capabilities: [streaming, function_calling, reasoning]
-    status: ga
-    verification_class: strict
-    doc_url: https://docs.x.ai/developers/model-capabilities/text/reasoning
-    last_verified: "2026-04-22"
-  - provider: xai
-    model_id: grok-4-1-fast-reasoning
-    display_name: Grok 4.1 Fast
-    aliases: ["Grok 4.1 Fast"]
-    family_id: grok-4.1-fast
-    family_display_name: Grok 4.1 Fast
-    family_aliases: ["Grok 4.1 Fast"]
-    family_priority: 10
-    modality: chat
-    capabilities: [streaming, function_calling, reasoning]
-    status: ga
-    verification_class: strict
-    doc_url: https://docs.x.ai/docs/release-notes
-    last_verified: "2026-04-22"
-  - provider: xai
-    model_id: grok-3
-    display_name: Grok 3
+    model_id: grok-4.7
+    display_name: Grok 4.7
     aliases: []
-    family_id: grok-3
-    family_display_name: Grok 3
-    family_aliases: ["Grok 3"]
+    family_id: grok-4.7
+    family_display_name: Grok 4.7
+    family_aliases: ["Grok 4.7"]
     family_priority: 10
     modality: chat
-    capabilities: [streaming, function_calling, vision]
-    status: ga
-    verification_class: strict
-    doc_url: https://docs.x.ai/docs/models
-    last_verified: "2026-04-22"
-  - provider: xai
-    model_id: grok-3-mini
-    display_name: Grok 3 mini Reasoning
-    aliases: ["Grok 3 mini Reasoning"]
-    family_id: grok-3-mini-reasoning
-    family_display_name: Grok 3 mini Reasoning
-    family_aliases: ["Grok 3 mini Reasoning"]
-    family_priority: 10
-    modality: chat
-    capabilities: [streaming, function_calling, reasoning]
-    status: ga
-    verification_class: strict
-    doc_url: https://docs.x.ai/cookbook/examples/sentiment_analysis_on_x
-    last_verified: "2026-04-22"
-  - provider: xai
-    model_id: grok-code-fast-1
-    display_name: Grok Code Fast 1
-    aliases: ["Grok Code Fast 1"]
-    family_id: grok-code-fast-1
-    family_display_name: Grok Code Fast 1
-    family_aliases: ["Grok Code Fast 1"]
-    family_priority: 10
-    modality: chat
-    capabilities: [streaming, function_calling, reasoning]
-    status: ga
-    verification_class: strict
-    doc_url: https://docs.x.ai/developers/advanced-api-usage/grok-code-prompt-engineering
-    last_verified: "2026-04-22"
-
-  - provider: google
-    model_id: gemini-embedding-001
-    display_name: Gemini Embedding 001
-    aliases: []
-    family_id: gemini-embedding-001
-    family_display_name: Gemini Embedding 001
-    family_aliases: []
-    family_priority: 10
-    modality: embed
-    capabilities: []
-    status: ga
-    verification_class: strict
-    doc_url: https://ai.google.dev/gemini-api/docs/embeddings
-    last_verified: "2026-04-22"
-  - provider: google
-    model_id: nano-banana-2
-    display_name: Nano Banana 2
-    aliases: []
-    family_id: nano-banana-2
-    family_display_name: Nano Banana 2
-    family_aliases: []
-    family_priority: 10
-    modality: image
-    capabilities: [generation, editing]
-    status: ga
-    verification_class: strict
-    doc_url: https://ai.google.dev/gemini-api/docs/image-generation
-    last_verified: "2026-04-22"
-  - provider: google
-    model_id: nano-banana-pro
-    display_name: Nano Banana Pro
-    aliases: []
-    family_id: nano-banana-pro
-    family_display_name: Nano Banana Pro
-    family_aliases: []
-    family_priority: 10
-    modality: image
-    capabilities: [generation, editing, multi_reference]
-    cost_tier: premium
+    capabilities: [streaming, function_calling, vision, json_mode, reasoning]
+    context_window: 500000
+    max_output_tokens: 128000
+    cost_tier: balanced
     latency_tier: best_quality
     status: ga
     verification_class: strict
-    doc_url: https://ai.google.dev/gemini-api/docs/image-generation
-    last_verified: "2026-04-22"
-  - provider: google-vertex
-    model_id: veo-3.1-generate-001
-    display_name: Veo 3.1 Generate 001
+    doc_url: https://docs.grok.com/developers/models/grok-4.7
+    last_verified: "2026-12-23"
+  - provider: xai
+    model_id: grok-4.3
+    display_name: Grok 4.3
     aliases: []
-    family_id: veo-3.1-generate-001
-    family_display_name: Veo 3.1 Generate 001
-    family_aliases: []
-    family_priority: 10
-    modality: video
-    capabilities: [text_to_video, image_to_video, native_audio]
-    status: ga
-    verification_class: strict
-    doc_url: https://cloud.google.com/vertex-ai/generative-ai/docs/model-reference/veo-video-generation
-    last_verified: "2026-04-22"
-  - provider: google-vertex
-    model_id: veo-3.1-fast-generate-001
-    display_name: Veo 3.1 Fast Generate 001
-    aliases: []
-    family_id: veo-3.1-fast-generate-001
-    family_display_name: Veo 3.1 Fast Generate 001
-    family_aliases: []
-    family_priority: 10
-    modality: video
-    capabilities: [text_to_video, image_to_video, last_frame, native_audio]
-    cost_tier: balanced
-    latency_tier: fast
-    status: ga
-    verification_class: strict
-    doc_url: https://cloud.google.com/vertex-ai/generative-ai/docs/model-reference/veo-video-generation
-    last_verified: "2026-04-22"
-
-  - provider: bytedance
-    model_id: doubao-seed-2.0-pro
-    display_name: Doubao Seed 2.0 Pro
-    aliases: []
-    family_id: doubao-seed-2.0-pro
-    family_display_name: Doubao Seed 2.0 Pro
-    family_aliases: []
+    family_id: grok-4.3
+    family_display_name: Grok 4.3
+    family_aliases: ["Grok 4.3"]
     family_priority: 10
     modality: chat
-    capabilities: [vision, function_calling, streaming]
+    capabilities: [streaming, function_calling, vision, json_mode, reasoning]
+    context_window: 1000000
+    max_output_tokens: 128000
+    cost_tier: low
+    latency_tier: balanced
     status: ga
     verification_class: strict
-    doc_url: https://www.volcengine.com/docs/84313/2288351
-    last_verified: "2026-04-22"
-  - provider: bytedance
-    model_id: doubao-seed-1.6-vision
-    display_name: Doubao Seed 1.6 Vision
-    aliases: []
-    family_id: doubao-seed-1.6-vision
-    family_display_name: Doubao Seed 1.6 Vision
-    family_aliases: []
-    family_priority: 10
-    modality: chat
-    capabilities: [vision, streaming]
-    status: ga
-    verification_class: strict
-    doc_url: https://www.volcengine.com/docs/84313/2288351
-    last_verified: "2026-04-22"
-  - provider: bytedance
-    model_id: doubao-seedream-5.0-lite
-    display_name: Doubao Seedream 5.0 Lite
-    aliases: []
-    family_id: doubao-seedream-5.0-lite
-    family_display_name: Doubao Seedream 5.0 Lite
-    family_aliases: []
-    family_priority: 10
-    modality: image
-    capabilities: [generation]
-    status: ga
-    verification_class: strict
-    doc_url: https://www.volcengine.com/docs/6492/2165228
-    last_verified: "2026-04-22"
-  - provider: bytedance
-    model_id: doubao-pro-256k
-    display_name: Doubao Pro 256K
-    aliases: []
-    family_id: doubao-pro-256k
-    family_display_name: Doubao Pro 256K
-    family_aliases: []
-    family_priority: 10
-    modality: chat
-    capabilities: [function_calling, streaming]
-    status: ga
-    verification_class: strict
-    doc_url: https://www.volcengine.com/docs/84313/2288351
-    last_verified: "2026-04-22"
-  - provider: bytedance
-    model_id: doubao-tts-2.0
-    display_name: Doubao TTS 2.0
-    aliases: []
-    family_id: doubao-tts-2.0
-    family_display_name: Doubao TTS 2.0
-    family_aliases: []
-    family_priority: 10
-    modality: voice
-    capabilities: [tts, voice_cloning, voice_design]
-    status: ga
-    verification_class: strict
-    doc_url: https://www.volcengine.com/docs/6561/1594357?lang=zh
-    last_verified: "2026-04-22"
-  - provider: bytedance
-    model_id: doubao-asr-2.0
-    display_name: Doubao ASR 2.0
-    aliases: []
-    family_id: doubao-asr-2.0
-    family_display_name: Doubao ASR 2.0
-    family_aliases: []
-    family_priority: 10
-    modality: voice
-    capabilities: [stt]
-    status: ga
-    verification_class: strict
-    doc_url: https://www.volcengine.com/docs/6561/1594357?lang=zh
-    last_verified: "2026-04-22"
-  - provider: bytedance
-    model_id: doubao-audio
-    display_name: Doubao Realtime Audio
-    aliases: []
-    family_id: doubao-audio
-    family_display_name: Doubao Realtime Audio
-    family_aliases: []
-    family_priority: 10
-    modality: audio
-    capabilities: [audio_input, audio_output]
-    status: ga
-    verification_class: strict
-    doc_url: https://www.volcengine.com/docs/6561/1597643
-    last_verified: "2026-04-22"
-  - provider: bytedance
-    model_id: doubao-streaming-asr-2.0
-    display_name: Doubao Streaming ASR 2.0
-    aliases: []
-    family_id: doubao-streaming-asr-2.0
-    family_display_name: Doubao Streaming ASR 2.0
-    family_aliases: []
-    family_priority: 10
-    modality: voice
-    capabilities: [streaming]
-    status: ga
-    verification_class: strict
-    doc_url: https://www.volcengine.com/docs/6561/1594357?lang=zh
-    last_verified: "2026-04-22"
-  - provider: bytedance
-    model_id: doubao-streaming-asr-2.0-concurrent
-    display_name: Doubao Streaming ASR 2.0 Concurrent
-    aliases: []
-    family_id: doubao-streaming-asr-2.0
-    family_display_name: Doubao Streaming ASR 2.0
-    family_aliases: []
-    family_priority: 20
-    modality: voice
-    capabilities: [streaming]
-    status: ga
-    verification_class: strict
-    doc_url: https://www.volcengine.com/docs/6561/1594357?lang=zh
-    last_verified: "2026-04-22"
-  - provider: bytedance
-    model_id: doubao-interpreting-2.0
-    display_name: Doubao Interpreting 2.0
-    aliases: []
-    family_id: doubao-interpreting-2.0
-    family_display_name: Doubao Interpreting 2.0
-    family_aliases: []
-    family_priority: 10
-    modality: interpreting
-    capabilities: [audio_input, audio_output]
-    status: ga
-    verification_class: strict
-    doc_url: https://www.volcengine.com/docs/6561/1756902
-    last_verified: "2026-04-22"
-  - provider: bytedance
-    model_id: doubao-translation-2.0
-    display_name: Doubao Translation 2.0
-    aliases: []
-    family_id: doubao-translation-2.0
-    family_display_name: Doubao Translation 2.0
-    family_aliases: []
-    family_priority: 10
-    modality: translation
-    capabilities: []
-    status: ga
-    verification_class: strict
-    doc_url: https://www.volcengine.com/docs/6561/1594357?lang=zh
-    last_verified: "2026-04-22"
-  - provider: bytedance
-    model_id: doubao-notes-2.0
-    display_name: Doubao Notes 2.0
-    aliases: []
-    family_id: doubao-notes-2.0
-    family_display_name: Doubao Notes 2.0
-    family_aliases: []
-    family_priority: 10
-    modality: notes
-    capabilities: [audio_notes]
-    status: ga
-    verification_class: strict
-    doc_url: https://www.volcengine.com/docs/6561/1594357?lang=zh
-    last_verified: "2026-04-22"
-  - provider: bytedance
-    model_id: doubao-podcast-2.0
-    display_name: Doubao Podcast 2.0
-    aliases: []
-    family_id: doubao-podcast-2.0
-    family_display_name: Doubao Podcast 2.0
-    family_aliases: []
-    family_priority: 10
-    modality: podcast
-    capabilities: [podcast_generation]
-    status: ga
-    verification_class: strict
-    doc_url: https://www.volcengine.com/docs/6561/1594357?lang=zh
-    last_verified: "2026-04-22"
-  - provider: bytedance
-    model_id: doubao-seedance-2.0
-    display_name: Doubao Seedance 2.0
-    aliases: []
-    family_id: doubao-seedance-2.0
-    family_display_name: Doubao Seedance 2.0
-    family_aliases: []
-    family_priority: 10
-    modality: video
-    capabilities: [text_to_video, image_to_video, last_frame, reference_images, video_input, audio_input, native_audio]
-    status: ga
-    verification_class: strict
-    doc_url: https://www.volcengine.com/docs/82379/1520757?lang=zh
-    last_verified: "2026-04-22"
-  - provider: bytedance
-    model_id: doubao-seedance-2.0-fast
-    display_name: Doubao Seedance 2.0 Fast
-    aliases: []
-    family_id: doubao-seedance-2.0-fast
-    family_display_name: Doubao Seedance 2.0 Fast
-    family_aliases: []
-    family_priority: 10
-    modality: video
-    capabilities: [text_to_video, image_to_video, last_frame, reference_images, video_input, audio_input, native_audio]
-    status: ga
-    verification_class: strict
-    doc_url: https://www.volcengine.com/docs/82379/1520757?lang=zh
-    last_verified: "2026-04-22"
-  - provider: bytedance
-    model_id: seedance-2.0
-    display_name: Seedance 2.0
-    aliases: []
-    family_id: seedance-2.0
-    family_display_name: Seedance 2.0
-    family_aliases: []
-    family_priority: 10
-    modality: video
-    capabilities: [text_to_video, image_to_video, last_frame, reference_images, video_input, audio_input, native_audio]
-    status: ga
-    verification_class: strict
-    doc_url: https://www.volcengine.com/docs/82379/1520757?lang=zh
-    last_verified: "2026-04-22"
-  - provider: bytedance
-    model_id: seedance-2.0-fast
-    display_name: Seedance 2.0 Fast
-    aliases: []
-    family_id: seedance-2.0-fast
-    family_display_name: Seedance 2.0 Fast
-    family_aliases: []
-    family_priority: 10
-    modality: video
-    capabilities: [text_to_video, image_to_video, last_frame, reference_images, video_input, audio_input, native_audio]
-    status: ga
-    verification_class: strict
-    doc_url: https://www.volcengine.com/docs/82379/1520757?lang=zh
-    last_verified: "2026-04-22"
-  - provider: bytedance
-    model_id: seedream-4.5
-    display_name: Seedream 4.5
-    aliases: []
-    family_id: seedream-4.5
-    family_display_name: Seedream 4.5
-    family_aliases: []
-    family_priority: 10
-    modality: image
-    capabilities: [generation, editing, multi_reference]
-    status: ga
-    verification_class: strict
-    doc_url: https://www.volcengine.com/docs/6492/2165228
-    last_verified: "2026-04-22"
-
-  - provider: minimax
-    model_id: music-2.6
-    display_name: MiniMax Music 2.6
-    aliases: []
-    family_id: minimax-music-2.6
-    family_display_name: MiniMax Music 2.6
-    family_aliases: []
-    family_priority: 10
-    modality: music
-    capabilities: [music_generation, lyrics_generation, instrumental]
-    status: ga
-    verification_class: strict
-    doc_url: https://platform.minimax.io/docs/guides/music-generation-api-refer
-    last_verified: "2026-04-22"
-  - provider: minimax
-    model_id: music-cover
-    display_name: MiniMax Music Cover
-    aliases: []
-    family_id: minimax-music-cover
-    family_display_name: MiniMax Music Cover
-    family_aliases: []
-    family_priority: 10
-    modality: music
-    capabilities: [music_editing, music_cover]
-    status: ga
-    verification_class: strict
-    doc_url: https://platform.minimax.io/docs/guides/music-generation-api-refer
-    last_verified: "2026-04-22"
-  - provider: elevenlabs
-    model_id: music_v1
-    display_name: ElevenLabs Music v1
-    aliases: []
-    family_id: elevenlabs-music-v1
-    family_display_name: ElevenLabs Music v1
-    family_aliases: []
-    family_priority: 10
-    modality: music
-    capabilities: [music_generation, music_streaming, music_stems, composition_plans, instrumental]
-    status: preview
-    verification_class: opt_in
-    doc_url: https://elevenlabs.io/music-api
-    last_verified: "2026-04-22"
+    doc_url: https://docs.grok.com/developers/models/grok-4.3
+    last_verified: "2026-12-23"

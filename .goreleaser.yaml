@@ -4,91 +4,76 @@ project_name: polaris
 
 before:
   hooks:
-    - go mod tidy
+    - ./scripts/release/stage-files.sh
+
+# The binaries are built from what the Go module proxy serves, so anyone can repeat it.
+gomod:
+  proxy: true
 
 builds:
-  - id: polaris
-    main: ./cmd/polaris
-    binary: polaris
+  - main: ./cmd/polaris
     env:
       - CGO_ENABLED=0
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
     flags:
       - -trimpath
     ldflags:
-      - -s -w
-      - -X main.version={{ .Version }}
-      - -X main.commit={{ .Commit }}
-      - -X main.buildDate={{ .Date }}
-    goos:
-      - linux
-      - darwin
-      - windows
-    goarch:
-      - amd64
-      - arm64
+      - -s -w -X main.version={{ .Version }} -X main.commit={{ .FullCommit }} -X main.buildDate={{ .CommitDate }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
 
+# One commit gives the same archives every time, hence the fixed owners and times.
 archives:
-  - id: polaris
-    ids:
-      - polaris
-    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
-    formats:
-      - tar.gz
+  - name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    formats: [tar.gz]
     format_overrides:
       - goos: windows
-        formats:
-          - zip
+        formats: [zip]
+    builds_info:
+      owner: root
+      group: root
+      mode: 0755
+      mtime: "{{ .CommitDate }}"
     files:
-      - LICENSE
-      - NOTICE
-      - README.md
+      - src: .release/archive
+        dst: .
+        info:
+          owner: root
+          group: root
+          mode: 0644
+          mtime: "{{ .CommitDate }}"
 
-checksum:
-  name_template: "checksums.txt"
-  algorithm: sha256
-
-# Per-artifact SBOMs in both SPDX (NTIA / EO-14028 compliance) and CycloneDX
-# (security tooling) via syft.
 sboms:
   - id: spdx
     artifacts: archive
-    documents:
-      - "${artifact}.spdx.sbom.json"
-    args: ["$artifact", "--output", "spdx-json=$document"]
+    env: [SYFT_FILE_METADATA_SELECTION=none]
+    documents: ["${artifact}.spdx.sbom.json"]
+    args: [$artifact, --output, spdx-json=$document]
   - id: cyclonedx
     artifacts: archive
-    documents:
-      - "${artifact}.cdx.sbom.json"
-    args: ["$artifact", "--output", "cyclonedx-json=$document"]
+    env: [SYFT_FILE_METADATA_SELECTION=none]
+    documents: ["${artifact}.cdx.sbom.json"]
+    args: [$artifact, --output, cyclonedx-json=$document]
 
-# Keyless cosign signing of the checksums file (matches publish-image.yml's
-# cosign identity model). Requires cosign in the release environment.
+# The checksums cover every file of the release, also the package of the TypeScript client,
+# which release.yml puts here. So one signature covers them all.
+checksum:
+  name_template: checksums.txt
+  extra_files:
+    - glob: .release/npm/*.tgz
+
 signs:
-  - id: cosign-checksums
+  - artifacts: checksum
     cmd: cosign
-    signature: "${artifact}.sig"
-    certificate: "${artifact}.pem"
-    args:
-      - sign-blob
-      - "--yes"
-      - "--output-signature=${signature}"
-      - "--output-certificate=${certificate}"
-      - "${artifact}"
-    artifacts: checksum
+    signature: "${artifact}.sigstore.json"
+    args: [sign-blob, --yes, "--bundle=${signature}", "${artifact}"]
     output: true
 
-changelog:
-  sort: asc
-  use: github
-  filters:
-    exclude:
-      - "^docs:"
-      - "^test:"
-      - "^chore:"
-      - "^ci:"
-      - "Merge pull request"
-
+# release.yml publishes the draft when the image and the npm package are out.
 release:
-  draft: false
+  draft: true
+  replace_existing_draft: true
   prerelease: auto
   name_template: "Polaris {{ .Tag }}"
+  extra_files:
+    - glob: .release/npm/*.tgz

@@ -1,14 +1,12 @@
-version: 2
+version: 3
 
 providers:
   xai:
+    deployment_id: xai-default
     credentials:
       api_key: ${XAI_API_KEY}
     transport:
-      base_url: https://api.x.ai/v1
-      timeout: 60s
+      base_url: https://api.grok.com/v1
+      timeout: 120s
     models:
-      use: [grok-4-1-fast-reasoning]
-      overrides:
-        grok-4-1-fast-reasoning:
-          context_window: 2000000
+      use: [grok-4.7, grok-4.3]

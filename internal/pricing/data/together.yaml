@@ -1,0 +1,16 @@
+version: 1
+models:
+  together/moonshotai/Kimi-K3.1-Pro:
+    source: https://docs.together.ai/docs/serverless-models
+    effective_from: 2026-12-23
+    pricing: { input_per_mtok: 2.00, output_per_mtok: 10.00, output_reasoning_per_mtok: 10.00, cache_read_per_mtok: 0.20 }
+
+  together/zai-org/GLM-5.3:
+    source: https://docs.together.ai/docs/serverless-models
+    effective_from: 2026-12-23
+    pricing: { input_per_mtok: 1.26, output_per_mtok: 3.96, output_reasoning_per_mtok: 3.96, cache_read_per_mtok: 0.234 }
+
+  together/zai-org/GLM-5.3-Flash:
+    source: https://docs.together.ai/docs/serverless-models
+    effective_from: 2026-12-23
+    pricing: { input_per_mtok: 0.15, output_per_mtok: 0.50, output_reasoning_per_mtok: 0.50, cache_read_per_mtok: 0.03 }

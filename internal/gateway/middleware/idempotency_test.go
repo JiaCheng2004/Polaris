@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"cmp"
 	"context"
 	"net/http"
 	"net/http/httptest"
@@ -16,7 +17,6 @@ import (
 )
 
 type fakeIdemStore struct {
-	store.Store
 	mu sync.Mutex
 	m  map[string]store.IdempotencyKey
 }
@@ -40,30 +40,25 @@ func (f *fakeIdemStore) CheckIdempotencyKey(_ context.Context, k, p, e string) (
 func (f *fakeIdemStore) PutIdempotencyKey(_ context.Context, rec store.IdempotencyKey) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	k := f.key(rec.Key, rec.ProjectID, rec.Endpoint)
+	k := f.key(rec.Key, rec.Owner, rec.Endpoint)
 	if _, exists := f.m[k]; !exists { // DO NOTHING semantics
 		f.m[k] = rec
 	}
 	return nil
 }
 
-func (f *fakeIdemStore) PurgeExpiredIdempotencyKeys(_ context.Context, _ time.Time) (int64, error) {
-	return 0, nil
-}
-
-func newIdemTestEngine(st store.Store, calls *int) *gin.Engine {
+func newIdemTestEngine(st EvaluationIdempotencyStore, calls *int) *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	cfg := config.Default()
 	holder := gwruntime.NewHolder(&cfg, nil)
-	coord := NewIdempotencyCoordinator()
 	r := gin.New()
 	r.POST("/job",
 		func(c *gin.Context) {
 			SetRuntimeSnapshot(c, holder.Current())
-			SetAuthContext(c, AuthContext{ProjectID: "proj"})
+			SetAuthContext(c, AuthContext{KeyID: cmp.Or(c.GetHeader("X-Test-Key"), "key_alice")})
 			c.Next()
 		},
-		Idempotency(holder, st, coord, nil, "/v1/job"),
+		Idempotency(holder, st, nil, "/v1/job", nil),
 		func(c *gin.Context) {
 			*calls++
 			c.JSON(http.StatusOK, gin.H{"id": "job-1", "n": *calls})
@@ -125,6 +120,22 @@ func TestIdempotencyMismatchReturns409(t *testing.T) {
 	}
 }
 
+// Two users of a gateway may both call their first submission "1".
+func TestIdempotencyKeysBelongToACredential(t *testing.T) {
+	calls := 0
+	engine := newIdemTestEngine(newFakeIdemStore(), &calls)
+	for i, user := range []string{"key_alice", "key_bob"} {
+		request := httptest.NewRequest(http.MethodPost, "/job", strings.NewReader(`{"x":1}`))
+		request.Header.Set("Idempotency-Key", "1")
+		request.Header.Set("X-Test-Key", user)
+		response := httptest.NewRecorder()
+		engine.ServeHTTP(response, request)
+		if response.Code != http.StatusOK || response.Header().Get("Idempotency-Replayed") != "" || calls != i+1 {
+			t.Errorf("%s: %d %v after %d calls: %s", user, response.Code, response.Header(), calls, response.Body)
+		}
+	}
+}
+
 func TestIdempotencyNoHeaderPassesThrough(t *testing.T) {
 	calls := 0
 	r := newIdemTestEngine(newFakeIdemStore(), &calls)
@@ -141,16 +152,15 @@ func TestIdempotencyConcurrentDuplicatesCollapse(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	cfg := config.Default()
 	holder := gwruntime.NewHolder(&cfg, nil)
-	coord := NewIdempotencyCoordinator()
 	st := newFakeIdemStore()
 	r := gin.New()
 	r.POST("/job",
 		func(c *gin.Context) {
 			SetRuntimeSnapshot(c, holder.Current())
-			SetAuthContext(c, AuthContext{ProjectID: "proj"})
+			SetAuthContext(c, AuthContext{KeyID: cmp.Or(c.GetHeader("X-Test-Key"), "key_alice")})
 			c.Next()
 		},
-		Idempotency(holder, st, coord, nil, "/v1/job"),
+		Idempotency(holder, st, nil, "/v1/job", nil),
 		func(c *gin.Context) {
 			callMu.Lock()
 			calls++
@@ -161,15 +171,91 @@ func TestIdempotencyConcurrentDuplicatesCollapse(t *testing.T) {
 	)
 
 	var wg sync.WaitGroup
-	for i := 0; i < 8; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range 8 {
+		wg.Go(func() {
 			doIdem(r, "same", `{"x":1}`)
-		}()
+		})
 	}
 	wg.Wait()
 	if calls != 1 {
 		t.Fatalf("concurrent duplicates ran the handler %d times, want 1", calls)
+	}
+}
+
+func TestIdempotencyRefusesOversizedBodies(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	cfg := config.Default()
+	holder := gwruntime.NewHolder(&cfg, nil)
+	engine := gin.New()
+	cfg.Server.MaxBodyBytes = 8
+	engine.POST("/job",
+		BodyLimit(holder),
+		Idempotency(holder, newFakeIdemStore(), nil, "/v1/job", nil),
+		func(*gin.Context) { t.Error("the handler ran without the whole body") },
+	)
+	request := httptest.NewRequest(http.MethodPost, "/job", strings.NewReader(`{"model":"too long"}`))
+	request.Header.Set("Idempotency-Key", "key")
+	request.ContentLength = -1 // unknown, so the body has to be read to find out
+	response := httptest.NewRecorder()
+	engine.ServeHTTP(response, request)
+	assertErrorCode(t, response, http.StatusRequestEntityTooLarge, "request_body_too_large")
+}
+
+func TestIdempotencyDuplicatesDoNotWaitForever(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	cfg := config.Default()
+	holder := gwruntime.NewHolder(&cfg, nil)
+	started, finish := make(chan struct{}), make(chan struct{})
+	engine := gin.New()
+	engine.POST("/job", Idempotency(holder, newFakeIdemStore(), nil, "/v1/job", nil), func(c *gin.Context) {
+		close(started)
+		<-finish
+		c.JSON(http.StatusOK, gin.H{"id": "job-1"})
+	})
+	send := func(ctx context.Context) *httptest.ResponseRecorder {
+		request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/job", strings.NewReader(`{}`))
+		request.Header.Set("Idempotency-Key", "same")
+		response := httptest.NewRecorder()
+		engine.ServeHTTP(response, request)
+		return response
+	}
+	first := make(chan *httptest.ResponseRecorder)
+	go func() { first <- send(t.Context()) }()
+	<-started
+
+	late, cancel := context.WithTimeout(t.Context(), time.Millisecond)
+	defer cancel()
+	duplicate := send(late)
+	assertErrorCode(t, duplicate, http.StatusConflict, "idempotency_in_progress")
+	if duplicate.Header().Get("Retry-After") != "1" {
+		t.Errorf("Retry-After = %q", duplicate.Header().Get("Retry-After"))
+	}
+	gone, leave := context.WithCancel(t.Context())
+	leave()
+	assertErrorCode(t, send(gone), 499, "client_disconnected")
+
+	close(finish)
+	if response := <-first; response.Code != http.StatusOK {
+		t.Errorf("first response = %d %s", response.Code, response.Body)
+	}
+	if replay := send(t.Context()); replay.Header().Get("Idempotency-Replayed") != "true" {
+		t.Errorf("replay = %d %v", replay.Code, replay.Header())
+	}
+}
+
+func TestKeyLocksForgetUnusedKeys(t *testing.T) {
+	locks := newKeyLocks()
+	first, err := locks.acquire(t.Context(), "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := locks.acquire(t.Context(), "b")
+	if err != nil {
+		t.Fatal("another key must not wait")
+	}
+	first()
+	other()
+	if len(locks.locks) != 0 {
+		t.Errorf("%d keys are left", len(locks.locks))
 	}
 }

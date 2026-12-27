@@ -1,91 +1,98 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { listAuditEvents } from "../api/resources";
-import { useConn } from "../state/connection";
-import { ErrorNote, PageHeader, Panel, Spinner, Tag } from "../components/ui";
+import { useEffect, useState } from "react";
+import type { AuditEvent } from "@jiacheng2004/polaris";
+import { useAuditEvents } from "../api/queries";
 import { DataTable, type Column } from "../components/DataTable";
 import { FilterRow } from "../components/Filters";
-import type { AuditEvent } from "../api/types";
-import { useReveal } from "../motion/hooks";
+import { ErrorNote, PageHeader, Panel, Spinner, Tag } from "../components/ui";
+
+const FILTER_DELAY_MS = 300;
+
+const COLUMNS: Column<AuditEvent>[] = [
+  { key: "time", header: "When", mono: true, render: (event) => new Date(event.created_at).toLocaleString() },
+  { key: "kind", header: "Event", render: (event) => <Tag tone="accent">{event.kind}</Tag> },
+  {
+    key: "resource",
+    header: "Resource",
+    render: (event) => (
+      <span className="num" style={{ fontSize: 12 }}>
+        {[event.resource_type, event.resource_id].filter(Boolean).join(" · ")}
+      </span>
+    ),
+  },
+  { key: "actor", header: "Actor", mono: true, render: (event) => <Identifier value={event.actor_key_id} /> },
+  { key: "request", header: "Request", mono: true, render: (event) => <Identifier value={event.request_id} /> },
+  {
+    key: "meta",
+    header: "Metadata",
+    render: (event) => (
+      <details>
+        <summary className="meta" style={{ cursor: "pointer", textTransform: "none" }}>view</summary>
+        <pre className="mono" style={{ fontSize: 11, whiteSpace: "pre-wrap", margin: "6px 0 0", color: "var(--text-2)" }}>
+          {event.metadata_json || "{}"}
+        </pre>
+      </details>
+    ),
+  },
+];
 
 export function Audit() {
-  const conn = useConn();
-  const scope = useRef<HTMLDivElement>(null);
-  const [kind, setKind] = useState("");
-  const [items, setItems] = useState<AuditEvent[]>([]);
-  const [cursor, setCursor] = useState<string | undefined>(undefined);
-  const [done, setDone] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const load = useCallback(
-    async (reset: boolean) => {
-      setLoading(true);
-      setError(null);
-      try {
-        const res = await listAuditEvents(conn, {
-          kind: kind || undefined,
-          cursor: reset ? undefined : cursor,
-          limit: 50,
-        });
-        const data = res.data ?? [];
-        setItems((prev) => (reset ? data : [...prev, ...data]));
-        setCursor(res.next_cursor);
-        setDone(data.length < 50);
-      } catch (e) {
-        setError((e as Error).message);
-      } finally {
-        setLoading(false);
-      }
-    },
-    [conn, kind, cursor]
-  );
-
-  // Reset and reload when the filter changes.
-  useEffect(() => {
-    setItems([]);
-    setCursor(undefined);
-    setDone(false);
-    void load(true);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [kind]);
-
-  useReveal(scope, [items.length]);
-
-  const cols: Column<AuditEvent>[] = [
-    { key: "time", header: "When", mono: true, render: (e) => new Date(e.created_at).toLocaleString() },
-    { key: "kind", header: "Event", render: (e) => <Tag tone="accent">{e.kind}</Tag> },
-    { key: "resource", header: "Resource", render: (e) => (
-        <span className="num" style={{ fontSize: 12 }}>{e.resource_type}{e.resource_id ? ` · ${e.resource_id}` : ""}</span>
-      ) },
-    { key: "actor", header: "Actor", mono: true, render: (e) => <span style={{ fontSize: 12, color: "var(--text-3)" }}>{e.actor_key_id || "—"}</span> },
-    { key: "meta", header: "Metadata", render: (e) => (
-        <details>
-          <summary className="meta" style={{ cursor: "pointer", textTransform: "none" }}>view</summary>
-          <pre className="mono" style={{ fontSize: 11, whiteSpace: "pre-wrap", margin: "6px 0 0", color: "var(--text-2)" }}>{e.metadata_json || "{}"}</pre>
-        </details>
-      ) },
-  ];
+  const [input, setInput] = useState("");
+  const kind = useDelayed(input.trim(), FILTER_DELAY_MS);
+  const events = useAuditEvents(kind);
 
   return (
-    <div ref={scope}>
+    <div>
       <PageHeader title="Audit Log" />
 
       <FilterRow>
-        <input className="input" placeholder="Filter by kind (e.g. virtual_key.created)" value={kind} onChange={(e) => setKind(e.target.value)} style={{ maxWidth: 300 }} />
+        <input
+          className="input"
+          aria-label="Event"
+          placeholder="Exact event, e.g. budget.denied"
+          value={input}
+          onChange={(event) => setInput(event.target.value)}
+          style={{ maxWidth: 300 }}
+        />
       </FilterRow>
 
-      {error && <ErrorNote message={error} />}
+      {events.isError && <ErrorNote message={events.error.message} />}
       <Panel>
-        <DataTable columns={cols} rows={items} rowKey={(e) => e.id} empty="No audit events." />
-        {loading && <Spinner />}
-        {!done && !loading && items.length > 0 && (
+        {events.isPending && <Spinner label="Loading audit events" />}
+        {events.data && (
+          <DataTable
+            columns={COLUMNS}
+            rows={events.data.pages.flatMap((page) => page.data)}
+            rowKey={(event) => event.id}
+            empty="No audit events match this filter."
+          />
+        )}
+        {events.hasNextPage && (
           <div style={{ textAlign: "center", marginTop: 14 }}>
-            <button className="btn btn-sm" onClick={() => void load(false)}>
-              Load more
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={events.isFetchingNextPage}
+              onClick={() => void events.fetchNextPage()}
+            >
+              {events.isFetchingNextPage ? "Loading…" : "Load more"}
             </button>
           </div>
         )}
       </Panel>
     </div>
   );
+}
+
+function Identifier({ value }: { value: string }) {
+  return <span style={{ fontSize: 12, color: "var(--text-3)" }}>{value || "—"}</span>;
+}
+
+/** Returns a value once it has not changed for a while. */
+function useDelayed(value: string, delayMs: number): string {
+  const [delayed, setDelayed] = useState(value);
+  useEffect(() => {
+    const timer = setTimeout(() => setDelayed(value), delayMs);
+    return () => clearTimeout(timer);
+  }, [value, delayMs]);
+  return delayed;
 }

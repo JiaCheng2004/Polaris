@@ -1,45 +1,77 @@
 package middleware
 
-import "testing"
+import (
+	"bytes"
+	"log/slog"
+	"reflect"
+	"strings"
+	"testing"
 
-func TestEstimateCostUSDChatModel(t *testing.T) {
-	got := EstimateCostUSD("openai/gpt-4o", 1000, 500)
-	want := 0.0125
-	if got != want {
-		t.Fatalf("expected %.7f, got %.7f", want, got)
-	}
-}
+	"github.com/JiaCheng2004/Polaris/internal/config"
+	"github.com/JiaCheng2004/Polaris/internal/execution"
+	gwruntime "github.com/JiaCheng2004/Polaris/internal/gateway/runtime"
+	"github.com/JiaCheng2004/Polaris/internal/pricing"
+	"github.com/gin-gonic/gin"
+)
 
-func TestEstimateCostUSDEmbeddingModel(t *testing.T) {
-	got := EstimateCostUSD("openai/text-embedding-3-small", 8, 0)
-	want := 0.00000016
-	if got != want {
-		t.Fatalf("expected %.8f, got %.8f", want, got)
-	}
-}
-
-func TestEstimateCostUSDOriginalHardcodedModelsRemainCompatible(t *testing.T) {
-	cases := []struct {
-		model      string
-		prompt     int
-		completion int
-		want       float64
+func TestEstimateCost(t *testing.T) {
+	cfg := config.Default()
+	var withPrices, without gin.Context
+	SetRuntimeSnapshot(&withPrices, gwruntime.NewHolder(&cfg, nil).Current())
+	usage := RequestOutcome{Model: "openai/gpt-6.2-sol", PromptTokens: 1000, CompletionTokens: 500}
+	cached := usage
+	cached.CacheStatus = "hit-semantic"
+	for name, test := range map[string]struct {
+		c       *gin.Context
+		outcome RequestOutcome
+		want    pricing.EstimateResult
 	}{
-		{"openai/gpt-4o-mini", 1000, 500, 0.00045},
-		{"openai/text-embedding-3-large", 1000, 0, 0.00013},
-		{"anthropic/claude-sonnet-4-6", 1000, 500, 0.0105},
-		{"anthropic/claude-opus-4-6", 1000, 500, 0.0525},
-	}
-
-	for _, tc := range cases {
-		if got := EstimateCostUSD(tc.model, tc.prompt, tc.completion); got != tc.want {
-			t.Fatalf("expected %.8f for %s, got %.8f", tc.want, tc.model, got)
+		"priced":              {&withPrices, usage, pricing.Default().Estimate(pricing.EstimateRequest{Model: "openai/gpt-6.2-sol", InputTokens: 1000, OutputTokens: 500})},
+		"answered by a cache": {&withPrices, cached, pricing.EstimateResult{Source: pricing.SourceCacheHit}},
+		"not about a model":   {&withPrices, RequestOutcome{}, pricing.EstimateResult{}},
+		"no configuration":    {&without, usage, pricing.EstimateResult{}},
+	} {
+		if got := estimateCost(test.c, test.outcome); !reflect.DeepEqual(got, test.want) {
+			t.Errorf("%s: cost = %+v, want %+v", name, got, test.want)
 		}
 	}
 }
 
-func TestEstimateCostUSDUnknownModelDefaultsToZero(t *testing.T) {
-	if got := EstimateCostUSD("unknown/model", 100, 50); got != 0 {
-		t.Fatalf("expected zero cost for unknown model, got %.8f", got)
+// Every count of an outcome must reach the price table, or a provider would be used
+// for free.
+func TestBillableUsageCoversTheOutcome(t *testing.T) {
+	notBilled := map[string]bool{"ProviderLatencyMs": true, "TotalLatencyMs": true, "StatusCode": true, "TotalTokens": true, "Exposure": true}
+	outcome := reflect.TypeFor[RequestOutcome]()
+	for _, field := range reflect.VisibleFields(outcome) {
+		value := reflect.New(outcome).Elem()
+		switch field.Type.Kind() {
+		case reflect.Int:
+			value.FieldByIndex(field.Index).SetInt(1)
+		case reflect.Float64:
+			value.FieldByIndex(field.Index).SetFloat(1)
+		default:
+			continue
+		}
+		if field.Type == reflect.TypeFor[execution.Exposure]() || notBilled[field.Name] {
+			continue
+		}
+		if billableUsage(value.Interface().(RequestOutcome)) == (pricing.EstimateRequest{}) {
+			t.Errorf("%s is not billed", field.Name)
+		}
+	}
+}
+
+func TestReportUnknownPrice(t *testing.T) {
+	reportedPrices.Clear()
+	var log bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&log, nil))
+	for range 3 {
+		reportUnknownPrice(logger, "own/priced", pricing.EstimateResult{Source: pricing.SourceTable})
+		reportUnknownPrice(logger, "own/cached", pricing.EstimateResult{Source: pricing.SourceCacheHit})
+		reportUnknownPrice(logger, "own/missing", pricing.EstimateResult{Source: pricing.SourceMissing})
+		reportUnknownPrice(logger, "own/partial", pricing.EstimateResult{Source: pricing.SourcePartial, Unpriced: []string{"input audio"}})
+	}
+	if got := log.String(); strings.Count(got, "\n") != 2 || !strings.Contains(got, "own/missing") || !strings.Contains(got, `own/partial unpriced="[input audio]"`) {
+		t.Errorf("log:\n%s", got)
 	}
 }

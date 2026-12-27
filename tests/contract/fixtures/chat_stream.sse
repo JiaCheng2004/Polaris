@@ -1,5 +1,7 @@
-data: {"id":"chatcmpl-contract","object":"chat.completion.chunk","created":1744329600,"model":"openai/gpt-4o","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}
+data: {"id":"chatcmpl-contract","object":"chat.completion.chunk","created":1744329600,"model":"openai/gpt-6.2-sol","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}
 
-data: {"id":"chatcmpl-contract","object":"chat.completion.chunk","created":1744329600,"model":"openai/gpt-4o","choices":[{"index":0,"delta":{"content":"contract ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":4,"completion_tokens":3,"total_tokens":7,"source":"provider_reported"}}
+data: {"id":"chatcmpl-contract","object":"chat.completion.chunk","created":1744329600,"model":"openai/gpt-6.2-sol","choices":[{"index":0,"delta":{"content":"contract ok"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-contract","object":"chat.completion.chunk","created":1744329600,"model":"openai/gpt-6.2-sol","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":4,"completion_tokens":3,"total_tokens":7,"source":"provider_reported","prompt_tokens_details":{"cached_tokens":0},"completion_tokens_details":{"reasoning_tokens":0}}}
 
 data: [DONE]

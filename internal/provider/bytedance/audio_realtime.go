@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"math"
 	"net/http"
 	"net/url"
 	"strings"
@@ -15,8 +14,10 @@ import (
 
 	"github.com/JiaCheng2004/Polaris/internal/apierror"
 	"github.com/JiaCheng2004/Polaris/internal/config"
+	"github.com/JiaCheng2004/Polaris/internal/execution"
 	"github.com/JiaCheng2004/Polaris/internal/modality"
-	"github.com/JiaCheng2004/Polaris/internal/provider/common/safeconv"
+	"github.com/JiaCheng2004/Polaris/internal/provider/audiohelper"
+	"github.com/JiaCheng2004/Polaris/internal/transport"
 	"github.com/gorilla/websocket"
 )
 
@@ -50,12 +51,13 @@ type realtimeAudioSession struct {
 	cfg          modality.AudioSessionConfig
 	events       chan modality.AudioServerEvent
 	closeCh      chan struct{}
-	sequence     uint64
+	sequence     atomic.Uint64
 	sessionID    string
 	connectID    string
 	started      bool
 	closed       bool
 	conn         *websocket.Conn
+	attempt      *execution.Attempt
 	pendingText  string
 	pendingAudio int
 	dialogID     string
@@ -66,6 +68,7 @@ type realtimeAudioSession struct {
 	startErr     error
 	startReady   chan error
 	closeOnce    sync.Once
+	idleTimeout  time.Duration
 }
 
 type realtimeTurnState struct {
@@ -74,7 +77,8 @@ type realtimeTurnState struct {
 	replyID         string
 	text            strings.Builder
 	transcript      strings.Builder
-	audio           []byte
+	speech          *audiohelper.Resampler
+	audioBytes      int64
 	audioDone       bool
 	textDone        bool
 	usage           *modality.AudioUsage
@@ -130,8 +134,8 @@ type realtimeCommonErrorPayload struct {
 }
 
 type realtimeStartSessionRequest struct {
-	TTS    realtimeStartSessionTTS    `json:"tts,omitempty"`
-	ASR    realtimeStartSessionASR    `json:"asr,omitempty"`
+	TTS    realtimeStartSessionTTS    `json:"tts"`
+	ASR    realtimeStartSessionASR    `json:"asr"`
 	Dialog realtimeStartSessionDialog `json:"dialog"`
 }
 
@@ -256,15 +260,20 @@ func (a *realtimeAudioAdapter) Connect(ctx context.Context, cfg *modality.AudioS
 	if err != nil {
 		return nil, err
 	}
+	idleTimeout := execution.StreamIdleTimeout(ctx)
+	if idleTimeout <= 0 {
+		idleTimeout = providerWebSocketIdleTimeout
+	}
 	return &realtimeAudioSession{
-		ctx:        ctx,
-		adapter:    a,
-		cfg:        *normalized,
-		events:     make(chan modality.AudioServerEvent, 64),
-		closeCh:    make(chan struct{}),
-		sessionID:  newRealtimeSessionID(),
-		connectID:  newRealtimeSessionID(),
-		startReady: make(chan error, 1),
+		ctx:         ctx,
+		adapter:     a,
+		cfg:         *normalized,
+		events:      make(chan modality.AudioServerEvent, 64),
+		closeCh:     make(chan struct{}),
+		sessionID:   newRealtimeSessionID(),
+		connectID:   newRealtimeSessionID(),
+		startReady:  make(chan error, 1),
+		idleTimeout: idleTimeout,
 	}, nil
 }
 
@@ -286,13 +295,13 @@ func (a *realtimeAudioAdapter) normalizeConfig(cfg *modality.AudioSessionConfig)
 		normalized.SampleRateHz = 16000
 	}
 	if normalized.SampleRateHz != 16000 {
-		return nil, apierror.NewError(http.StatusBadRequest, "invalid_request_error", "unsupported_sample_rate", "sample_rate_hz", "Only 16000 Hz audio sessions are supported.")
+		return nil, apierror.InvalidRequest("unsupported_sample_rate", "sample_rate_hz", "Only 16000 Hz audio sessions are supported.")
 	}
 	if normalized.InputAudioFormat != modality.AudioFormatPCM16 {
-		return nil, apierror.NewError(http.StatusBadRequest, "invalid_request_error", "unsupported_input_audio_format", "input_audio_format", "Only pcm16 input audio is supported.")
+		return nil, apierror.InvalidRequest("unsupported_input_audio_format", "input_audio_format", "Only pcm16 input audio is supported.")
 	}
 	if normalized.OutputAudioFormat != modality.AudioFormatPCM16 {
-		return nil, apierror.NewError(http.StatusBadRequest, "invalid_request_error", "unsupported_output_audio_format", "output_audio_format", "Only pcm16 output audio is supported.")
+		return nil, apierror.InvalidRequest("unsupported_output_audio_format", "output_audio_format", "Only pcm16 output audio is supported.")
 	}
 	if normalized.TurnDetection == nil {
 		normalized.TurnDetection = &modality.TurnDetectionConfig{Mode: modality.TurnDetectionManual}
@@ -302,7 +311,7 @@ func (a *realtimeAudioAdapter) normalizeConfig(cfg *modality.AudioSessionConfig)
 		mode = modality.TurnDetectionManual
 	}
 	if _, ok := a.turnModes[mode]; !ok {
-		return nil, apierror.NewError(http.StatusBadRequest, "invalid_request_error", "unsupported_turn_detection", "turn_detection.mode", "Requested turn detection mode is not supported by this model.")
+		return nil, apierror.InvalidRequest("unsupported_turn_detection", "turn_detection.mode", "Requested turn detection mode is not supported by this model.")
 	}
 	normalized.TurnDetection.Mode = mode
 	return &normalized, nil
@@ -332,7 +341,7 @@ func (s *realtimeAudioSession) Send(event modality.AudioClientEvent) error {
 	case modality.AudioClientEventSessionClose:
 		return s.Close()
 	default:
-		return apierror.NewError(http.StatusBadRequest, "invalid_request_error", "unknown_event_type", "type", "Unknown audio client event type.")
+		return apierror.InvalidRequest("unknown_event_type", "type", "Unknown audio client event type.")
 	}
 }
 
@@ -346,15 +355,21 @@ func (s *realtimeAudioSession) Close() error {
 		s.closed = true
 		conn := s.conn
 		started := s.started
+		attempt := s.attempt
 		s.mu.Unlock()
 
 		close(s.closeCh)
-		if conn != nil && started {
-			_, _ = s.writeJSONEvent(dialogMessageTypeFullClient, dialogEventFinishSession, map[string]any{})
-			_, _ = s.writeJSONEvent(dialogMessageTypeFullClient, dialogEventFinishConnection, map[string]any{})
+		if conn != nil {
+			if started {
+				_, _ = s.writeJSONEvent(dialogMessageTypeFullClient, dialogEventFinishSession, map[string]any{})
+				_, _ = s.writeJSONEvent(dialogMessageTypeFullClient, dialogEventFinishConnection, map[string]any{})
+			}
+			s.writeMu.Lock()
 			_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second))
+			s.writeMu.Unlock()
 			_ = conn.Close()
 		}
+		attempt.Finish()
 	})
 	return nil
 }
@@ -366,19 +381,19 @@ func (s *realtimeAudioSession) updateSession(update *modality.AudioSessionConfig
 	s.mu.Lock()
 	if strings.TrimSpace(update.Model) != "" && strings.TrimSpace(update.Model) != strings.TrimSpace(s.cfg.Model) {
 		s.mu.Unlock()
-		return apierror.NewError(http.StatusBadRequest, "invalid_request_error", "model_immutable", "model", "Audio session model cannot be changed after creation.")
+		return apierror.InvalidRequest("model_immutable", "model", "Audio session model cannot be changed after creation.")
 	}
 	if update.InputAudioFormat != "" && update.InputAudioFormat != modality.AudioFormatPCM16 {
 		s.mu.Unlock()
-		return apierror.NewError(http.StatusBadRequest, "invalid_request_error", "unsupported_input_audio_format", "input_audio_format", "Only pcm16 input audio is supported.")
+		return apierror.InvalidRequest("unsupported_input_audio_format", "input_audio_format", "Only pcm16 input audio is supported.")
 	}
 	if update.OutputAudioFormat != "" && update.OutputAudioFormat != modality.AudioFormatPCM16 {
 		s.mu.Unlock()
-		return apierror.NewError(http.StatusBadRequest, "invalid_request_error", "unsupported_output_audio_format", "output_audio_format", "Only pcm16 output audio is supported.")
+		return apierror.InvalidRequest("unsupported_output_audio_format", "output_audio_format", "Only pcm16 output audio is supported.")
 	}
 	if update.SampleRateHz != 0 && update.SampleRateHz != 16000 {
 		s.mu.Unlock()
-		return apierror.NewError(http.StatusBadRequest, "invalid_request_error", "unsupported_sample_rate", "sample_rate_hz", "Only 16000 Hz audio sessions are supported.")
+		return apierror.InvalidRequest("unsupported_sample_rate", "sample_rate_hz", "Only 16000 Hz audio sessions are supported.")
 	}
 	if update.TurnDetection != nil {
 		mode := strings.TrimSpace(update.TurnDetection.Mode)
@@ -387,11 +402,11 @@ func (s *realtimeAudioSession) updateSession(update *modality.AudioSessionConfig
 		}
 		if _, ok := s.adapter.turnModes[mode]; !ok {
 			s.mu.Unlock()
-			return apierror.NewError(http.StatusBadRequest, "invalid_request_error", "unsupported_turn_detection", "turn_detection.mode", "Requested turn detection mode is not supported by this model.")
+			return apierror.InvalidRequest("unsupported_turn_detection", "turn_detection.mode", "Requested turn detection mode is not supported by this model.")
 		}
 		if s.started && mode != s.cfg.TurnDetection.Mode {
 			s.mu.Unlock()
-			return apierror.NewError(http.StatusBadRequest, "invalid_request_error", "turn_detection_immutable", "turn_detection.mode", "Turn detection mode cannot be changed after the native realtime session starts.")
+			return apierror.InvalidRequest("turn_detection_immutable", "turn_detection.mode", "Turn detection mode cannot be changed after the native realtime session starts.")
 		}
 		s.cfg.TurnDetection = &modality.TurnDetectionConfig{
 			Mode:            mode,
@@ -435,10 +450,10 @@ func (s *realtimeAudioSession) updateSession(update *modality.AudioSessionConfig
 func (s *realtimeAudioSession) appendAudio(encoded string) error {
 	payload, err := base64.StdEncoding.DecodeString(strings.TrimSpace(encoded))
 	if err != nil {
-		return apierror.NewError(http.StatusBadRequest, "invalid_request_error", "invalid_audio", "audio", "Audio payload must be valid base64.")
+		return apierror.InvalidRequest("invalid_audio", "audio", "Audio payload must be valid base64.")
 	}
 	if len(payload) == 0 {
-		return apierror.NewError(http.StatusBadRequest, "invalid_request_error", "missing_audio", "audio", "Audio payload must not be empty.")
+		return apierror.InvalidRequest("missing_audio", "audio", "Audio payload must not be empty.")
 	}
 	if err := s.ensureStarted(); err != nil {
 		return err
@@ -458,7 +473,7 @@ func (s *realtimeAudioSession) commitAudio() error {
 	mode := s.cfg.TurnDetection.Mode
 	s.mu.Unlock()
 	if pendingAudio == 0 {
-		return apierror.NewError(http.StatusBadRequest, "invalid_request_error", "missing_audio", "audio", "No buffered audio is available to commit.")
+		return apierror.InvalidRequest("missing_audio", "audio", "No buffered audio is available to commit.")
 	}
 	if mode != modality.TurnDetectionManual {
 		return nil
@@ -473,7 +488,7 @@ func (s *realtimeAudioSession) commitAudio() error {
 func (s *realtimeAudioSession) setInputText(text string) error {
 	trimmed := strings.TrimSpace(text)
 	if trimmed == "" {
-		return apierror.NewError(http.StatusBadRequest, "invalid_request_error", "missing_text", "text", "Input text must not be empty.")
+		return apierror.InvalidRequest("missing_text", "text", "Input text must not be empty.")
 	}
 	s.mu.Lock()
 	s.pendingText = trimmed
@@ -486,7 +501,7 @@ func (s *realtimeAudioSession) createResponse(response *modality.AudioResponseCo
 	pendingText := strings.TrimSpace(s.pendingText)
 	s.mu.Unlock()
 	if pendingText == "" {
-		return apierror.NewError(http.StatusBadRequest, "invalid_request_error", "missing_turn_input", "", "No pending audio or text input is available for response generation.")
+		return apierror.InvalidRequest("missing_turn_input", "", "No pending audio or text input is available for response generation.")
 	}
 	if err := s.ensureStarted(); err != nil {
 		return err
@@ -569,23 +584,48 @@ func (s *realtimeAudioSession) start() error {
 	dialer := websocket.Dialer{
 		HandshakeTimeout: 30 * time.Second,
 	}
-	conn, resp, err := dialer.DialContext(s.ctx, wsURL, headers)
+	conn, attempt, resp, err := transport.DialWebSocket(s.ctx, "bytedance", &dialer, wsURL, headers)
 	if err != nil {
 		if resp != nil && resp.StatusCode > 0 {
 			return apierror.NewError(http.StatusBadGateway, "provider_error", "provider_transport_error", "", fmt.Sprintf("ByteDance realtime audio handshake failed with status %d.", resp.StatusCode))
 		}
 		return translateTransportError(err, "ByteDance")
 	}
+	if err := configureProviderWebSocket(conn, s.idleTimeout); err != nil {
+		_ = conn.Close()
+		attempt.Fail(err)
+		attempt.Finish()
+		return translateTransportError(err, "ByteDance")
+	}
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		_ = conn.Close()
+		attempt.Finish()
+		return apierror.NewError(http.StatusGone, "invalid_request_error", "session_closed", "", "Audio session is closed.")
+	}
 	s.conn = conn
+	s.attempt = attempt
 	s.mu.Unlock()
+	go func() {
+		select {
+		case <-s.ctx.Done():
+			_ = s.Close()
+		case <-s.closeCh:
+		}
+	}()
+	go runProviderWebSocketHeartbeat(s.ctx, s.closeCh, conn, s.idleTimeout)
 
 	go s.readLoop(conn)
 
 	if _, err := s.writeJSONEvent(dialogMessageTypeFullClient, dialogEventStartConnection, map[string]any{}); err != nil {
+		s.attempt.Fail(err)
+		_ = s.Close()
 		return err
 	}
 	if _, err := s.writeJSONEvent(dialogMessageTypeFullClient, dialogEventStartSession, s.startSessionPayload()); err != nil {
+		s.attempt.Fail(err)
+		_ = s.Close()
 		return err
 	}
 	return nil
@@ -643,6 +683,11 @@ func (s *realtimeAudioSession) readLoop(conn *websocket.Conn) {
 		default:
 		}
 
+		if err := refreshProviderWebSocketDeadline(conn, s.idleTimeout); err != nil {
+			s.attempt.Fail(err)
+			s.emitError(translateTransportError(err, "ByteDance"))
+			return
+		}
 		messageType, payload, err := conn.ReadMessage()
 		if err != nil {
 			select {
@@ -650,8 +695,10 @@ func (s *realtimeAudioSession) readLoop(conn *websocket.Conn) {
 				return
 			default:
 			}
-			s.emitError(apierror.NewError(http.StatusBadGateway, "provider_error", "provider_transport_error", "", "ByteDance realtime audio connection closed unexpectedly."))
-			s.signalStart(apierror.NewError(http.StatusBadGateway, "provider_error", "provider_transport_error", "", "ByteDance realtime audio connection closed unexpectedly."))
+			apiErr := apierror.NewError(http.StatusBadGateway, "provider_error", "provider_transport_error", "", "ByteDance realtime audio connection closed unexpectedly.")
+			s.attempt.Fail(apiErr)
+			s.emitError(apiErr)
+			s.signalStart(apiErr)
 			return
 		}
 		if messageType != websocket.BinaryMessage {
@@ -659,11 +706,14 @@ func (s *realtimeAudioSession) readLoop(conn *websocket.Conn) {
 		}
 		frame, err := decodeDialogFrame(payload)
 		if err != nil {
-			s.emitError(apierror.NewError(http.StatusBadGateway, "provider_error", "provider_invalid_response", "", "ByteDance returned an invalid realtime audio frame."))
-			s.signalStart(apierror.NewError(http.StatusBadGateway, "provider_error", "provider_invalid_response", "", "ByteDance returned an invalid realtime audio frame."))
+			apiErr := apierror.InvalidResponse("ByteDance returned an invalid realtime audio frame.")
+			s.attempt.Fail(apiErr)
+			s.emitError(apiErr)
+			s.signalStart(apiErr)
 			return
 		}
 		if err := s.handleFrame(frame); err != nil {
+			s.attempt.Fail(err)
 			s.emitError(err)
 			s.signalStart(err)
 			return
@@ -706,7 +756,7 @@ func (s *realtimeAudioSession) handleJSONEvent(eventID uint32, payload []byte) e
 		var started realtimeSessionStartedPayload
 		if len(payload) > 0 {
 			if err := json.Unmarshal(payload, &started); err != nil {
-				return apierror.NewError(http.StatusBadGateway, "provider_error", "provider_invalid_response", "", "ByteDance returned an invalid SessionStarted payload.")
+				return apierror.InvalidResponse("ByteDance returned an invalid SessionStarted payload.")
 			}
 		}
 		s.mu.Lock()
@@ -753,7 +803,7 @@ func (s *realtimeAudioSession) handleTTSStart(payload []byte) error {
 	var data realtimeTTSStartPayload
 	if len(payload) > 0 {
 		if err := json.Unmarshal(payload, &data); err != nil {
-			return apierror.NewError(http.StatusBadGateway, "provider_error", "provider_invalid_response", "", "ByteDance returned an invalid TTSSentenceStart payload.")
+			return apierror.InvalidResponse("ByteDance returned an invalid TTSSentenceStart payload.")
 		}
 	}
 	s.mu.Lock()
@@ -768,7 +818,7 @@ func (s *realtimeAudioSession) handleTTSStart(payload []byte) error {
 func (s *realtimeAudioSession) handleASRResponse(payload []byte) error {
 	var data realtimeASRPayload
 	if err := json.Unmarshal(payload, &data); err != nil {
-		return apierror.NewError(http.StatusBadGateway, "provider_error", "provider_invalid_response", "", "ByteDance returned an invalid ASR payload.")
+		return apierror.InvalidResponse("ByteDance returned an invalid ASR payload.")
 	}
 	var latest string
 	for _, result := range data.Results {
@@ -806,7 +856,7 @@ func (s *realtimeAudioSession) handleASREnded() error {
 func (s *realtimeAudioSession) handleChatResponse(payload []byte) error {
 	var data realtimeChatPayload
 	if err := json.Unmarshal(payload, &data); err != nil {
-		return apierror.NewError(http.StatusBadGateway, "provider_error", "provider_invalid_response", "", "ByteDance returned an invalid chat response payload.")
+		return apierror.InvalidResponse("ByteDance returned an invalid chat response payload.")
 	}
 	content := data.Content
 	if content == "" {
@@ -839,7 +889,7 @@ func (s *realtimeAudioSession) handleChatEnded(payload []byte) error {
 	var data realtimeEndedPayload
 	if len(payload) > 0 {
 		if err := json.Unmarshal(payload, &data); err != nil {
-			return apierror.NewError(http.StatusBadGateway, "provider_error", "provider_invalid_response", "", "ByteDance returned an invalid ChatEnded payload.")
+			return apierror.InvalidResponse("ByteDance returned an invalid ChatEnded payload.")
 		}
 	}
 	s.mu.Lock()
@@ -866,15 +916,18 @@ func (s *realtimeAudioSession) handleChatEnded(payload []byte) error {
 }
 
 func (s *realtimeAudioSession) handleTTSAudio(payload []byte) error {
-	audio := resamplePCM16Mono(payload, 24000, 16000)
-	if len(audio) == 0 {
+	if len(payload) == 0 {
 		return nil
 	}
 	s.mu.Lock()
 	turn := s.ensureCurrentTurnLocked("", "")
-	turn.audio = append(turn.audio, audio...)
+	audio := turn.speech.Resample(payload)
+	turn.audioBytes += int64(len(audio))
 	responseID := turn.responseID
 	s.mu.Unlock()
+	if len(audio) == 0 {
+		return nil
+	}
 	s.emit(modality.AudioServerEvent{
 		Type:       modality.AudioServerEventResponseAudioDelta,
 		EventID:    s.nextEventID("evt"),
@@ -888,16 +941,15 @@ func (s *realtimeAudioSession) handleTTSEnded(payload []byte) error {
 	var data realtimeEndedPayload
 	if len(payload) > 0 {
 		if err := json.Unmarshal(payload, &data); err != nil {
-			return apierror.NewError(http.StatusBadGateway, "provider_error", "provider_invalid_response", "", "ByteDance returned an invalid TTSEnded payload.")
+			return apierror.InvalidResponse("ByteDance returned an invalid TTSEnded payload.")
 		}
 	}
 
 	s.mu.Lock()
 	turn := s.ensureCurrentTurnLocked(data.ReplyID, data.QuestionID)
 	turn.audioDone = true
-	audio := append([]byte(nil), turn.audio...)
 	responseID := turn.responseID
-	audioSeconds := float64(len(audio)) / 2 / 16000
+	audioSeconds := float64(turn.audioBytes) / 2 / 16000
 	hasProviderUsage := turnHasProviderUsage(turn)
 	if turn.completionTimer == nil && !hasProviderUsage {
 		timer := time.AfterFunc(realtimeUsageGracePeriod, func() {
@@ -912,7 +964,6 @@ func (s *realtimeAudioSession) handleTTSEnded(payload []byte) error {
 		Type:       modality.AudioServerEventResponseAudioDone,
 		EventID:    s.nextEventID("evt"),
 		ResponseID: responseID,
-		Audio:      base64.StdEncoding.EncodeToString(audio),
 	})
 	if hasProviderUsage {
 		s.completeTurn(responseID)
@@ -923,7 +974,7 @@ func (s *realtimeAudioSession) handleTTSEnded(payload []byte) error {
 func (s *realtimeAudioSession) handleUsage(payload []byte) error {
 	var data realtimeUsagePayload
 	if err := json.Unmarshal(payload, &data); err != nil {
-		return apierror.NewError(http.StatusBadGateway, "provider_error", "provider_invalid_response", "", "ByteDance returned an invalid usage payload.")
+		return apierror.InvalidResponse("ByteDance returned an invalid usage payload.")
 	}
 	usage := modality.AudioUsage{
 		InputTextTokens:  data.Usage.InputTextTokens + data.Usage.CachedTextTokens,
@@ -961,7 +1012,7 @@ func (s *realtimeAudioSession) completeTurn(responseID string) {
 	}
 	usage := turn.usage
 	if usage == nil {
-		audioSeconds := float64(len(turn.audio)) / 2 / 16000
+		audioSeconds := float64(turn.audioBytes) / 2 / 16000
 		usage = &modality.AudioUsage{
 			OutputAudioSeconds: audioSeconds,
 			Source:             modality.TokenCountSourceUnavailable,
@@ -975,7 +1026,7 @@ func (s *realtimeAudioSession) completeTurn(responseID string) {
 			TotalTokens:        usage.TotalTokens,
 			Source:             usage.Source,
 		}
-		audioSeconds := float64(len(turn.audio)) / 2 / 16000
+		audioSeconds := float64(turn.audioBytes) / 2 / 16000
 		if usage.OutputAudioSeconds == 0 {
 			usage.OutputAudioSeconds = audioSeconds
 		}
@@ -1024,6 +1075,9 @@ func (s *realtimeAudioSession) writeFrame(frame []byte) error {
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
+	if err := conn.SetWriteDeadline(time.Now().Add(providerWebSocketWriteTimeout)); err != nil {
+		return translateTransportError(err, "ByteDance")
+	}
 	if err := conn.WriteMessage(websocket.BinaryMessage, frame); err != nil {
 		return translateTransportError(err, "ByteDance")
 	}
@@ -1111,6 +1165,7 @@ func (s *realtimeAudioSession) ensureCurrentTurnLocked(replyID string, questionI
 			responseID: replyID,
 			replyID:    replyID,
 			questionID: questionID,
+			speech:     audiohelper.NewResampler(24000, audiohelper.ClientSampleRateHz),
 		}
 		if s.currentTurn.responseID == "" {
 			s.currentTurn.responseID = s.nextEventID("resp")
@@ -1150,7 +1205,7 @@ func (s *realtimeAudioSession) addOutputAudioSeconds(seconds float64) {
 }
 
 func (s *realtimeAudioSession) nextEventID(prefix string) string {
-	value := atomic.AddUint64(&s.sequence, 1)
+	value := s.sequence.Add(1)
 	return fmt.Sprintf("%s_%06d", prefix, value)
 }
 
@@ -1191,36 +1246,4 @@ func newRealtimeSessionID() string {
 		return raw
 	}
 	return fmt.Sprintf("%s-%s-%s-%s-%s", raw[0:8], raw[8:12], raw[12:16], raw[16:20], raw[20:32])
-}
-
-func resamplePCM16Mono(input []byte, fromRate int, toRate int) []byte {
-	if fromRate <= 0 || toRate <= 0 || len(input) < 2 || fromRate == toRate {
-		return append([]byte(nil), input...)
-	}
-	sampleCount := len(input) / 2
-	if sampleCount == 0 {
-		return nil
-	}
-	outputCount := int(math.Round(float64(sampleCount) * float64(toRate) / float64(fromRate)))
-	if outputCount <= 0 {
-		return nil
-	}
-	output := make([]byte, outputCount*2)
-	lastIndex := sampleCount - 1
-	for i := 0; i < outputCount; i++ {
-		position := float64(i) * float64(fromRate) / float64(toRate)
-		left := int(position)
-		if left >= lastIndex {
-			copy(output[i*2:], input[lastIndex*2:lastIndex*2+2])
-			continue
-		}
-		right := left + 1
-		fraction := position - float64(left)
-		leftSample := float64(safeconv.Int16FromUint16Bits(uint16(input[left*2]) | uint16(input[left*2+1])<<8))
-		rightSample := float64(safeconv.Int16FromUint16Bits(uint16(input[right*2]) | uint16(input[right*2+1])<<8))
-		value := int16(math.Round(leftSample + (rightSample-leftSample)*fraction))
-		output[i*2] = safeconv.LowByteFromInt16Bits(value)
-		output[i*2+1] = byte(safeconv.Uint16FromInt16Bits(value) >> 8)
-	}
-	return output
 }

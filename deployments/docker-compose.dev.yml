@@ -1,110 +1,196 @@
+# Development: the production configuration with all its services on this computer, and Prometheus
+# (http://localhost:9090), Grafana (http://localhost:3000) and pgAdmin (http://localhost:5050).
+# Everyone knows these passwords, so all ports are bound to this computer.
+#
+#   ./scripts/stack.sh up dev
+#   ./scripts/stack.sh bootstrap dev                    creates a project with its API key
+#   COMPOSE_PROFILES=console ./scripts/stack.sh up dev  adds the console, http://localhost:5173
+#   ./scripts/stack.sh ps dev                           shows on which free ports PostgreSQL,
+#                                                       Valkey and S3 can be reached
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: 10m, max-file: "3" }
+
+x-polaris: &polaris
+  build:
+    context: .
+    dockerfile: deployments/Dockerfile
+  volumes:
+    - ${POLARIS_CONFIG_PATH:-./config/polaris.dev.yaml}:/etc/polaris/polaris.yaml:ro
+  env_file: deployments/providers.env
+  environment:
+    POLARIS_ENVIRONMENT: dev
+    POLARIS_METRICS_LISTEN_ADDRESS: 127.0.0.1:9091
+    POLARIS_API_KEY_PEPPER: ${POLARIS_API_KEY_PEPPER:-dev-only-api-key-pepper-000000000000}
+    POLARIS_TOKEN_SIGNING_KEY: ${POLARIS_TOKEN_SIGNING_KEY:-dev-only-token-signing-key-00000000}
+    POLARIS_FILE_LIFECYCLE_KEY: ${POLARIS_FILE_LIFECYCLE_KEY:-dev-only-file-lifecycle-key-00000000}
+    POLARIS_OTEL_ENDPOINT: ${POLARIS_OTEL_ENDPOINT:-}
+    DATABASE_URL: postgres://polaris:${POSTGRES_PASSWORD:-polaris}@postgres:5432/polaris?sslmode=disable
+    VALKEY_URL: redis://:polaris@valkey:6379/0
+    POLARIS_FILES_S3_ENDPOINT: http://seaweedfs:8333
+    POLARIS_FILES_S3_BUCKET: polaris
+    POLARIS_FILES_S3_REGION: us-east-1
+    POLARIS_FILES_S3_ACCESS_KEY_ID: polaris-dev
+    POLARIS_FILES_S3_SECRET_ACCESS_KEY: polaris-dev-s3-secret-00000000000000
+  read_only: true
+  tmpfs:
+    - /tmp:size=${POLARIS_TEMP_STORAGE_SIZE:-2g},mode=1777 # uploads and videos in transfer
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  logging: *logging
+
 services:
   polaris:
-    build:
-      context: .
-      dockerfile: deployments/Dockerfile
+    <<: *polaris
     ports:
-      - "8080:8080"
-    volumes:
-      - ./config/polaris.example.yaml:/etc/polaris/polaris.yaml:ro
-    environment:
-      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
-      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
-      GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
-      VOLCENGINE_ARK_API_KEY: ${VOLCENGINE_ARK_API_KEY:-}
-      XAI_API_KEY: ${XAI_API_KEY:-}
-      DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:-}
-      DATABASE_URL: postgres://polaris:polaris@postgres:5432/polaris?sslmode=disable
-      REDIS_URL: redis://redis:6379/0
+      - "127.0.0.1:${POLARIS_PORT:-8080}:8080"
+      - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090" # Prometheus shares the network of this container
     depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
+      migrate: { condition: service_completed_successfully }
+      valkey: { condition: service_healthy }
+      seaweedfs: { condition: service_healthy }
+    stop_grace_period: 1m # at least shutdown_timeout + 15s
     restart: unless-stopped
 
-  # Optional admin/observability console. Opt-in: `docker compose --profile console up console`.
-  # It talks to the gateway from the browser; enter the gateway URL + an admin key in its UI.
+  migrate:
+    <<: *polaris
+    command: ["--migrate"]
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  bootstrap:
+    <<: *polaris
+    profiles: [bootstrap]
+    volumes:
+      - ${POLARIS_CONFIG_PATH:-./config/polaris.dev.yaml}:/etc/polaris/polaris.yaml:ro
+      - ./tmp/bootstrap:/bootstrap
+    command:
+      - --bootstrap-project-admin
+      - --bootstrap-output=/bootstrap/project-admin.json
+      - --organization-slug=local
+      - --organization-name=Local development
+      - --project-slug=local
+      - --project-name=Local development
+      - --principal-name=Local administrator
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+  # It keeps the API key in the memory of the browser.
   console:
-    profiles: ["console"]
+    profiles: [console]
     build:
-      context: ./web/console
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: web/console/Dockerfile
     ports:
-      - "5173:80"
+      - "127.0.0.1:${CONSOLE_PORT:-5173}:8080"
+    depends_on: [polaris]
+    read_only: true
+    tmpfs: ["/tmp:size=16m,mode=1777"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging: *logging
     restart: unless-stopped
 
   postgres:
-    image: postgres:17-alpine
+    image: postgres:18.7-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-}:5432"
     environment:
-      POSTGRES_USER: ${POSTGRES_USER:-polaris}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-polaris}
-      POSTGRES_DB: ${POSTGRES_DB:-polaris}
+      POSTGRES_USER: polaris
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-polaris} # of a new volume
+      POSTGRES_DB: polaris
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      - pgdata:/var/lib/postgresql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-polaris} -d ${POSTGRES_DB:-polaris}"]
+      test: ["CMD-SHELL", "pg_isready -U polaris -d polaris"]
       interval: 5s
       timeout: 5s
-      retries: 5
+      retries: 12
+      start_period: 10s
+    logging: *logging
     restart: unless-stopped
 
-  redis:
-    image: redis:7-alpine
-    command: ["redis-server", "--appendonly", "yes"]
+  valkey:
+    image: valkey/valkey:9.2.2-alpine@sha256:63acba13b60aa26caba528dd1db935fc635607daf043cd49f76162187059784c
+    ports:
+      - "127.0.0.1:${VALKEY_PORT:-}:6379"
+    command: ["valkey-server", "--appendonly", "yes", "--requirepass", "polaris"]
     volumes:
-      - redisdata:/data
+      - valkeydata:/data
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "VALKEYCLI_AUTH=polaris valkey-cli ping | grep -q PONG"]
       interval: 5s
       timeout: 5s
-      retries: 5
+      retries: 12
+    logging: *logging
+    restart: unless-stopped
+
+  seaweedfs:
+    image: chrislusf/seaweedfs:4.58@sha256:f26673b1a6c7545d8b68f70513ebe07b71d2c5d1173357039e5b679bcb5ea168
+    ports:
+      - "127.0.0.1:${S3_PORT:-}:8333"
+    command: ["mini", "-dir=/data"]
+    environment:
+      AWS_ACCESS_KEY_ID: polaris-dev
+      AWS_SECRET_ACCESS_KEY: polaris-dev-s3-secret-00000000000000
+      S3_BUCKET: polaris
+    volumes:
+      - seaweeddata:/data
+    healthcheck:
+      # Without credentials it refuses, but it answers.
+      test: ["CMD-SHELL", "curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8333/ | grep -Eq '200|403'"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+      start_period: 15s
+    logging: *logging
     restart: unless-stopped
 
   prometheus:
-    image: prom/prometheus:v3.2.1
-    ports:
-      - "9090:9090"
+    image: prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
+    # So it reaches the metrics, which the gateway serves on its loopback address only.
+    network_mode: service:polaris
     volumes:
       - ./deployments/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - prometheusdata:/prometheus
-    depends_on:
-      - polaris
+    depends_on: [polaris]
+    logging: *logging
     restart: unless-stopped
 
   grafana:
-    image: grafana/grafana:11.6.0
+    image: grafana/grafana:13.4.1@sha256:5733544633c2af3000acf7cb689848aaa9a87f8562d15e3f27b3f0f1341263a7
     ports:
-      - "3000:3000"
+      - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"
     environment:
-      GF_SECURITY_ADMIN_USER: ${GRAFANA_USER:-admin}
-      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin}
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
     volumes:
       - grafanadata:/var/lib/grafana
       - ./deployments/grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
       - ./deployments/grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
       - ./deployments/grafana/dashboards:/var/lib/grafana/dashboards:ro
-    depends_on:
-      - prometheus
+    depends_on: [prometheus]
+    logging: *logging
     restart: unless-stopped
 
   pgadmin:
-    image: dpage/pgadmin4:9.2
+    image: dpage/pgadmin4:9.20@sha256:be5b963a2c81bef2aef121e88d0258842b9594f096d83eb95ab6b11f071e1077
     ports:
-      - "5050:80"
+      - "127.0.0.1:${PGADMIN_PORT:-5050}:80"
     environment:
-      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_DEFAULT_EMAIL:-admin@polaris.local}
-      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_DEFAULT_PASSWORD:-admin}
+      PGADMIN_DEFAULT_EMAIL: admin@example.com
+      PGADMIN_DEFAULT_PASSWORD: admin
     volumes:
       - ./deployments/pgadmin/servers.json:/pgadmin4/servers.json:ro
     depends_on:
-      postgres:
-        condition: service_healthy
+      postgres: { condition: service_healthy }
+    logging: *logging
     restart: unless-stopped
 
 volumes:
   pgdata:
-  redisdata:
+  valkeydata:
+  seaweeddata:
   prometheusdata:
   grafanadata:

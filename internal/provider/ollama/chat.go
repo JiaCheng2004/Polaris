@@ -2,446 +2,192 @@ package ollama
 
 import (
 	"bufio"
+	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
-	"fmt"
+	"errors"
 	"io"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/JiaCheng2004/Polaris/internal/apierror"
 	"github.com/JiaCheng2004/Polaris/internal/modality"
+	"github.com/JiaCheng2004/Polaris/internal/provider/common/chattools"
+	"github.com/JiaCheng2004/Polaris/internal/provider/common/remotemedia"
+	"github.com/JiaCheng2004/Polaris/internal/provider/common/streaming"
+	"github.com/JiaCheng2004/Polaris/internal/transport"
 )
 
+const maxStreamLineBytes = 10 << 20
+
+// ChatAdapter serves one model through /api/chat.
 type ChatAdapter struct {
 	client *Client
 	model  string
+	media  remotemedia.Client
 }
 
-func NewChatAdapter(client *Client, model string) *ChatAdapter {
-	return &ChatAdapter{
-		client: client,
-		model:  model,
-	}
+// NewChatAdapter returns an adapter for a model. The API accepts images only as
+// part of the request, so the adapter downloads the others through media.
+func NewChatAdapter(client *Client, model string, media remotemedia.Client) *ChatAdapter {
+	return &ChatAdapter{client: client, model: model, media: media}
 }
 
+// Complete implements modality.ChatAdapter.
 func (a *ChatAdapter) Complete(ctx context.Context, req *modality.ChatRequest) (*modality.ChatResponse, error) {
-	payload, err := a.translateRequest(req, false)
+	payload, err := a.translateRequest(ctx, req, false)
 	if err != nil {
 		return nil, err
 	}
-
-	var response ollamaChatResponse
-	if err := a.client.JSON(ctx, "/chat", payload, &response); err != nil {
-		return nil, err
-	}
-
-	translated, err := a.translateResponse(response, req.Model)
+	var response chatResponse
+	err = a.client.JSONValidate(ctx, http.MethodPost, "/chat", payload, &response, func() error {
+		if !response.Done {
+			return apierror.InvalidResponse("Ollama returned an unfinished response.")
+		}
+		return response.validate()
+	}, transport.WithRetryable())
 	if err != nil {
 		return nil, err
 	}
-	return translated, nil
-}
-
-func (a *ChatAdapter) Stream(ctx context.Context, req *modality.ChatRequest) (<-chan modality.ChatChunk, error) {
-	payload, err := a.translateRequest(req, true)
-	if err != nil {
-		return nil, err
+	answer := modality.ChatMessage{Role: "assistant", Content: modality.NewTextContent(response.Message.Content)}
+	for _, call := range response.Message.ToolCalls {
+		answer.ToolCalls = append(answer.ToolCalls, modality.ToolCall{ID: call.id(), Type: "function", Function: modality.ToolCallFunction{
+			Name:      call.Function.Name,
+			Arguments: chattools.ArgumentsText(call.Function.Arguments),
+		}})
 	}
-
-	resp, err := a.client.Stream(ctx, "/chat", payload)
-	if err != nil {
-		return nil, err
-	}
-
-	stream := make(chan modality.ChatChunk)
-	go func() {
-		defer close(stream)
-		defer func() {
-			_ = resp.Body.Close()
-		}()
-
-		if err := a.decodeStream(resp.Body, req.Model, stream); err != nil {
-			stream <- modality.ChatChunk{Err: err}
-		}
-	}()
-
-	return stream, nil
-}
-
-type ollamaChatRequest struct {
-	Model    string          `json:"model"`
-	Messages []ollamaMessage `json:"messages"`
-	Tools    []ollamaToolDef `json:"tools,omitempty"`
-	Format   any             `json:"format,omitempty"`
-	Options  map[string]any  `json:"options,omitempty"`
-	Stream   bool            `json:"stream"`
-}
-
-type ollamaMessage struct {
-	Role      string           `json:"role"`
-	Content   string           `json:"content,omitempty"`
-	Images    []string         `json:"images,omitempty"`
-	ToolCalls []ollamaToolCall `json:"tool_calls,omitempty"`
-	ToolName  string           `json:"tool_name,omitempty"`
-}
-
-type ollamaToolDef struct {
-	Type     string                `json:"type"`
-	Function ollamaToolDefFunction `json:"function"`
-}
-
-type ollamaToolDefFunction struct {
-	Name        string          `json:"name"`
-	Description string          `json:"description,omitempty"`
-	Parameters  json.RawMessage `json:"parameters,omitempty"`
-}
-
-type ollamaToolCall struct {
-	Function ollamaFunctionCall `json:"function"`
-}
-
-type ollamaFunctionCall struct {
-	Name      string         `json:"name"`
-	Arguments map[string]any `json:"arguments,omitempty"`
-}
-
-type ollamaChatResponse struct {
-	Model           string        `json:"model"`
-	CreatedAt       string        `json:"created_at"`
-	Message         ollamaMessage `json:"message"`
-	Done            bool          `json:"done"`
-	DoneReason      string        `json:"done_reason"`
-	PromptEvalCount int           `json:"prompt_eval_count"`
-	EvalCount       int           `json:"eval_count"`
-}
-
-func (a *ChatAdapter) translateRequest(req *modality.ChatRequest, stream bool) (ollamaChatRequest, error) {
-	payload := ollamaChatRequest{
-		Model:  providerModelName(req.Model, a.model),
-		Stream: stream,
-	}
-
-	for _, message := range req.Messages {
-		translated, err := translateMessage(message)
-		if err != nil {
-			return ollamaChatRequest{}, err
-		}
-		payload.Messages = append(payload.Messages, translated)
-	}
-
-	for _, tool := range req.Tools {
-		if tool.Type != "" && tool.Type != "function" {
-			continue
-		}
-		payload.Tools = append(payload.Tools, ollamaToolDef{
-			Type: tool.Type,
-			Function: ollamaToolDefFunction{
-				Name:        tool.Function.Name,
-				Description: tool.Function.Description,
-				Parameters:  tool.Function.Parameters,
-			},
-		})
-	}
-
-	if req.ResponseFormat != nil {
-		format, err := translateFormat(req.ResponseFormat)
-		if err != nil {
-			return ollamaChatRequest{}, err
-		}
-		payload.Format = format
-	}
-
-	options := map[string]any{}
-	if req.Temperature != nil {
-		options["temperature"] = *req.Temperature
-	}
-	if req.TopP != nil {
-		options["top_p"] = *req.TopP
-	}
-	if req.MaxTokens > 0 {
-		options["num_predict"] = req.MaxTokens
-	}
-	if len(req.Stop) > 0 {
-		options["stop"] = append([]string(nil), req.Stop...)
-	}
-	if len(options) > 0 {
-		payload.Options = options
-	}
-
-	return payload, nil
-}
-
-func translateMessage(message modality.ChatMessage) (ollamaMessage, error) {
-	text, images, err := translateContent(message.Content)
-	if err != nil {
-		return ollamaMessage{}, err
-	}
-
-	translated := ollamaMessage{
-		Role:    message.Role,
-		Content: text,
-		Images:  images,
-	}
-	if message.Role == "tool" && strings.TrimSpace(message.Name) != "" {
-		translated.ToolName = message.Name
-	}
-	if len(message.ToolCalls) > 0 {
-		translated.ToolCalls = translateToolCalls(message.ToolCalls)
-	}
-	return translated, nil
-}
-
-func translateContent(content modality.MessageContent) (string, []string, error) {
-	if content.Text != nil {
-		return *content.Text, nil, nil
-	}
-
-	var textParts []string
-	var images []string
-	for _, part := range content.Parts {
-		switch part.Type {
-		case "text":
-			textParts = append(textParts, part.Text)
-		case "image_url":
-			if part.ImageURL == nil || strings.TrimSpace(part.ImageURL.URL) == "" {
-				return "", nil, apierror.NewError(http.StatusBadRequest, "invalid_request_error", "invalid_image", "messages.content.image_url", "Image content must include image_url.url.")
-			}
-			encoded, err := imageValue(part.ImageURL.URL)
-			if err != nil {
-				return "", nil, err
-			}
-			images = append(images, encoded)
-		case "input_audio":
-			return "", nil, apierror.NewError(http.StatusBadRequest, "invalid_request_error", "unsupported_audio_input", "messages.content.input_audio", "Ollama chat does not support audio input in this build.")
-		default:
-			return "", nil, apierror.NewError(http.StatusBadRequest, "invalid_request_error", "invalid_content_part", "messages.content.type", "Unsupported content part type.")
-		}
-	}
-
-	return strings.Join(textParts, "\n"), images, nil
-}
-
-func imageValue(raw string) (string, error) {
-	if strings.HasPrefix(raw, "data:") {
-		_, data, ok := strings.Cut(strings.TrimPrefix(raw, "data:"), ",")
-		if !ok {
-			return "", apierror.NewError(http.StatusBadRequest, "invalid_request_error", "invalid_image_data_uri", "messages.content.image_url.url", "Invalid image data URI.")
-		}
-		header := raw[:strings.Index(raw, ",")]
-		if !strings.Contains(header, ";base64") {
-			data = base64.StdEncoding.EncodeToString([]byte(data))
-		}
-		return data, nil
-	}
-	return raw, nil
-}
-
-func translateToolCalls(calls []modality.ToolCall) []ollamaToolCall {
-	result := make([]ollamaToolCall, 0, len(calls))
-	for _, call := range calls {
-		args := map[string]any{}
-		if strings.TrimSpace(call.Function.Arguments) != "" {
-			if err := json.Unmarshal([]byte(call.Function.Arguments), &args); err != nil {
-				args["_raw_arguments"] = call.Function.Arguments
-			}
-		}
-		result = append(result, ollamaToolCall{
-			Function: ollamaFunctionCall{
-				Name:      call.Function.Name,
-				Arguments: args,
-			},
-		})
-	}
-	return result
-}
-
-func translateFormat(format *modality.ResponseFormat) (any, error) {
-	switch format.Type {
-	case "json_object":
-		return "json", nil
-	case "json_schema":
-		if format.JSONSchema == nil || len(format.JSONSchema.Schema) == 0 {
-			return nil, apierror.NewError(http.StatusBadRequest, "invalid_request_error", "missing_json_schema", "response_format", "json_schema response formats must include json_schema.schema.")
-		}
-		var schema any
-		if err := json.Unmarshal(format.JSONSchema.Schema, &schema); err != nil {
-			return nil, apierror.NewError(http.StatusBadRequest, "invalid_request_error", "invalid_json_schema", "response_format", "json_schema.schema must be valid JSON.")
-		}
-		return schema, nil
-	default:
-		return nil, apierror.NewError(http.StatusBadRequest, "invalid_request_error", "invalid_response_format", "response_format", "Unsupported response_format type.")
-	}
-}
-
-func (a *ChatAdapter) translateResponse(response ollamaChatResponse, canonicalModel string) (*modality.ChatResponse, error) {
-	created := createdUnix(response.CreatedAt)
-	message := modality.ChatMessage{
-		Role:      firstNonEmpty(response.Message.Role, "assistant"),
-		ToolCalls: translateResponseToolCalls(response.Message.ToolCalls),
-	}
-	if response.Message.Content != "" {
-		message.Content = modality.NewTextContent(response.Message.Content)
-	}
-
-	usage := modality.Usage{
-		PromptTokens:     response.PromptEvalCount,
-		CompletionTokens: response.EvalCount,
-		TotalTokens:      response.PromptEvalCount + response.EvalCount,
-	}
-
 	return &modality.ChatResponse{
-		ID:      responseID(response.Model, created),
 		Object:  "chat.completion",
-		Created: created,
-		Model:   firstNonEmpty(canonicalModel, response.Model),
-		Choices: []modality.ChatChoice{
-			{
-				Index:        0,
-				Message:      message,
-				FinishReason: firstNonEmpty(response.DoneReason, "stop"),
-			},
-		},
-		Usage: usage,
+		Created: time.Now().Unix(),
+		Model:   req.Model,
+		Choices: []modality.ChatChoice{{Message: answer, FinishReason: response.finishReason(len(answer.ToolCalls) > 0)}},
+		Usage:   response.usage(),
 	}, nil
 }
 
-func translateResponseToolCalls(calls []ollamaToolCall) []modality.ToolCall {
-	if len(calls) == 0 {
-		return nil
+// Stream implements modality.ChatAdapter.
+func (a *ChatAdapter) Stream(ctx context.Context, req *modality.ChatRequest) (<-chan modality.ChatChunk, error) {
+	payload, err := a.translateRequest(ctx, req, true)
+	if err != nil {
+		return nil, err
 	}
-
-	result := make([]modality.ToolCall, 0, len(calls))
-	for index, call := range calls {
-		arguments := "{}"
-		if len(call.Function.Arguments) > 0 {
-			if raw, err := json.Marshal(call.Function.Arguments); err == nil {
-				arguments = string(raw)
-			}
-		}
-		result = append(result, modality.ToolCall{
-			ID:   fmt.Sprintf("call_%d", index),
-			Type: "function",
-			Function: modality.ToolCallFunction{
-				Name:      call.Function.Name,
-				Arguments: arguments,
-			},
-		})
+	resp, err := a.client.Stream(ctx, http.MethodPost, "/chat", payload, transport.WithAccept("application/x-ndjson"), transport.WithRetryable())
+	if err != nil {
+		return nil, err
 	}
-	return result
+	return streaming.Decode(ctx, providerName, resp.Body, modality.FailedChunk, func(dst chan<- modality.ChatChunk) error {
+		return decodeStream(ctx, resp.Body, req.Model, dst)
+	}), nil
 }
 
-func (a *ChatAdapter) decodeStream(body io.Reader, canonicalModel string, dst chan<- modality.ChatChunk) error {
-	scanner := bufio.NewScanner(body)
-	scanner.Buffer(make([]byte, 64*1024), 10*1024*1024)
+// chatResponse is a whole answer, or one line of a stream.
+type chatResponse struct {
+	Message      message `json:"message"`
+	Done         bool    `json:"done"`
+	DoneReason   string  `json:"done_reason"`
+	PromptTokens int     `json:"prompt_eval_count"`
+	CachedTokens int     `json:"prompt_eval_cached_count"` // part of PromptTokens
+	OutputTokens int     `json:"eval_count"`
+	Error        string  `json:"error"`
+}
 
-	firstChunk := true
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
-			continue
-		}
-
-		var response ollamaChatResponse
-		if err := json.Unmarshal([]byte(line), &response); err != nil {
-			return fmt.Errorf("decode ollama stream chunk: %w", err)
-		}
-
-		created := createdUnix(response.CreatedAt)
-		model := firstNonEmpty(canonicalModel, response.Model)
-
-		if response.Done {
-			finishReason := firstNonEmpty(response.DoneReason, "stop")
-			usage := &modality.Usage{
-				PromptTokens:     response.PromptEvalCount,
-				CompletionTokens: response.EvalCount,
-				TotalTokens:      response.PromptEvalCount + response.EvalCount,
-			}
-			dst <- modality.ChatChunk{
-				ID:      responseID(response.Model, created),
-				Object:  "chat.completion.chunk",
-				Created: created,
-				Model:   model,
-				Choices: []modality.ChatChunkChoice{
-					{
-						Index:        0,
-						Delta:        modality.ChatDelta{},
-						FinishReason: &finishReason,
-					},
-				},
-				Usage: usage,
-			}
-			continue
-		}
-
-		delta := modality.ChatDelta{}
-		if firstChunk {
-			delta.Role = firstNonEmpty(response.Message.Role, "assistant")
-			firstChunk = false
-		}
-		if response.Message.Content != "" {
-			delta.Content = response.Message.Content
-		}
-		if len(response.Message.ToolCalls) > 0 {
-			delta.ToolCalls = translateResponseToolCalls(response.Message.ToolCalls)
-		}
-		if delta.Role == "" && delta.Content == "" && len(delta.ToolCalls) == 0 {
-			continue
-		}
-
-		dst <- modality.ChatChunk{
-			ID:      responseID(response.Model, created),
-			Object:  "chat.completion.chunk",
-			Created: created,
-			Model:   model,
-			Choices: []modality.ChatChunkChoice{
-				{
-					Index: 0,
-					Delta: delta,
-				},
-			},
-		}
+func (r chatResponse) validate() error {
+	if min(r.PromptTokens, r.CachedTokens, r.OutputTokens) < 0 {
+		return apierror.InvalidResponse("Ollama reported a negative token count.")
 	}
-
-	if err := scanner.Err(); err != nil {
-		return fmt.Errorf("read ollama stream: %w", err)
+	for _, call := range r.Message.ToolCalls {
+		if call.Function.Name == "" {
+			return apierror.InvalidResponse("Ollama returned a tool call without a function name.")
+		}
 	}
 	return nil
 }
 
-func providerModelName(requestModel string, fallbackModel string) string {
-	if requestModel == "" {
-		return strings.TrimPrefix(fallbackModel[strings.Index(fallbackModel, "/")+1:], "/")
+// finishReason translates done_reason, which has no value for tool use.
+func (r chatResponse) finishReason(calledTools bool) string {
+	switch {
+	case r.DoneReason != "" && r.DoneReason != "stop":
+		return r.DoneReason
+	case calledTools:
+		return "tool_calls"
+	default:
+		return "stop"
 	}
-	if idx := strings.IndexByte(requestModel, '/'); idx >= 0 {
-		return requestModel[idx+1:]
+}
+
+func (r chatResponse) usage() modality.Usage {
+	if r.PromptTokens+r.OutputTokens == 0 {
+		return modality.Usage{}
 	}
-	if fallbackModel != "" {
-		if idx := strings.IndexByte(fallbackModel, '/'); idx >= 0 {
-			return fallbackModel[idx+1:]
+	return modality.Usage{
+		PromptTokens:      r.PromptTokens,
+		CompletionTokens:  r.OutputTokens,
+		TotalTokens:       r.PromptTokens + r.OutputTokens,
+		CachedInputTokens: min(r.CachedTokens, r.PromptTokens),
+		Source:            modality.TokenCountSourceProviderReported,
+	}
+}
+
+// id returns the identifier of a call. Older servers do not assign any.
+func (c toolCall) id() string {
+	if c.ID == "" {
+		return chattools.NewCallID()
+	}
+	return c.ID
+}
+
+// decodeStream reads the answer from a body with one JSON document per line. Every
+// tool call arrives whole.
+func decodeStream(ctx context.Context, body io.Reader, model string, dst chan<- modality.ChatChunk) error {
+	lines := bufio.NewScanner(body)
+	lines.Buffer(nil, maxStreamLineBytes)
+	next := modality.ChatChunk{Object: "chat.completion.chunk", Created: time.Now().Unix(), Model: model}
+	role, toolCalls := "assistant", 0
+	for lines.Scan() {
+		line := bytes.TrimSpace(lines.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+		var response chatResponse
+		if err := json.Unmarshal(line, &response); err != nil {
+			return streaming.Malformed(providerName, err)
+		}
+		if response.Error != "" {
+			return apierror.ProviderReportedError(providerName, apierror.ProviderErrorDetails{Message: response.Error})
+		}
+		if err := response.validate(); err != nil {
+			return err
+		}
+		delta := modality.ChatDelta{Role: role, Content: response.Message.Content}
+		role = ""
+		for _, call := range response.Message.ToolCalls {
+			delta.ToolCalls = append(delta.ToolCalls, modality.ToolCallDelta{Index: toolCalls, ID: call.id(), Type: "function", Function: modality.ToolCallFunctionDelta{
+				Name:      call.Function.Name,
+				Arguments: chattools.ArgumentsText(call.Function.Arguments),
+			}})
+			toolCalls++
+		}
+		choice := modality.ChatChunkChoice{Delta: delta}
+		if response.Done {
+			reason := response.finishReason(toolCalls > 0)
+			choice.FinishReason = &reason
+			if usage := response.usage(); usage.TotalTokens > 0 {
+				next.Usage = &usage
+			}
+		} else if delta.Role == "" && delta.Content == "" && len(delta.ToolCalls) == 0 {
+			continue // the model is thinking
+		}
+		next.Choices = []modality.ChatChunkChoice{choice}
+		if err := streaming.Send(ctx, dst, next); err != nil || response.Done {
+			return err
 		}
 	}
-	return requestModel
-}
-
-func createdUnix(raw string) int64 {
-	if parsed, err := time.Parse(time.RFC3339Nano, raw); err == nil {
-		return parsed.Unix()
+	switch err := lines.Err(); {
+	case err == nil:
+		return streaming.Incomplete(providerName)
+	case errors.Is(err, bufio.ErrTooLong):
+		return transport.ResponseTooLargeError(providerName, "stream event", maxStreamLineBytes)
+	default:
+		return apierror.ProviderTransportError(err, providerName)
 	}
-	return time.Now().Unix()
-}
-
-func responseID(model string, created int64) string {
-	return fmt.Sprintf("ollama-%s-%d", strings.ReplaceAll(firstNonEmpty(model, "chat"), "/", "-"), created)
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if strings.TrimSpace(value) != "" {
-			return value
-		}
-	}
-	return ""
 }

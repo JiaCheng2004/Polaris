@@ -2,47 +2,86 @@ package anthropic
 
 import (
 	"context"
-	"strings"
+	"net/http"
 
+	"github.com/JiaCheng2004/Polaris/internal/apierror"
 	"github.com/JiaCheng2004/Polaris/internal/modality"
-	"github.com/JiaCheng2004/Polaris/internal/provider/common/anthropiccompat"
+	"github.com/JiaCheng2004/Polaris/internal/provider/common/streaming"
+	"github.com/JiaCheng2004/Polaris/internal/provider/core"
+	"github.com/JiaCheng2004/Polaris/internal/transport"
 )
 
-// ChatAdapter is the shared Anthropic-compatible chat adapter with Anthropic's
-// native extensions enabled (thinking budget, hosted tools, per-request beta
-// headers) plus the native count_tokens endpoint. Complete/Stream and the
-// native CreateMessage/StreamMessage passthrough are inherited from the compat
-// adapter.
+const fallbackMaxTokens = 4096
+
+// ChatAdapter serves chat requests and native Messages requests for one model.
 type ChatAdapter struct {
-	*anthropiccompat.ChatAdapter
 	client *Client
 	model  string
+	// maxTokens is sent when a request sets no limit, because the API requires one.
+	maxTokens int
 }
 
-func NewChatAdapter(client *Client, model string, defaultMaxTokens int) *ChatAdapter {
-	base := anthropiccompat.NewChatAdapterWithOptions(client.Client, model, anthropiccompat.Options{
-		DefaultMaxTokens:  defaultMaxTokens,
-		EnableThinking:    true,
-		EnableHostedTools: true,
-		Betas:             anthropicRequestBetas,
-	})
-	return &ChatAdapter{ChatAdapter: base, client: client, model: model}
+func NewChatAdapter(client *Client, model string, maxTokens int) *ChatAdapter {
+	if maxTokens <= 0 {
+		maxTokens = fallbackMaxTokens
+	}
+	return &ChatAdapter{client: client, model: model, maxTokens: maxTokens}
 }
 
-// CountTokens uses Anthropic's native /v1/messages/count_tokens endpoint.
-func (a *ChatAdapter) CountTokens(ctx context.Context, req *modality.ChatRequest) (*modality.TokenCountResult, error) {
-	payload, err := a.CountTokensPayload(req)
+func (a *ChatAdapter) Complete(ctx context.Context, req *modality.ChatRequest) (*modality.ChatResponse, error) {
+	payload, err := a.translateRequest(req, false)
 	if err != nil {
 		return nil, err
 	}
-
-	var response anthropiccompat.CountTokensResponse
-	if _, err := a.client.JSON(ctx, "/v1/messages/count_tokens", payload, &response); err != nil {
+	var response messagesResponse
+	if err := a.client.JSONValidate(ctx, http.MethodPost, "/v1/messages", payload, &response, response.validate,
+		withBetas(requestBetas(req)...), transport.WithRetryable()); err != nil {
 		return nil, err
 	}
+	return response.chatResponse(core.FirstNonEmpty(req.Model, a.model)), nil
+}
 
+func (a *ChatAdapter) Stream(ctx context.Context, req *modality.ChatRequest) (<-chan modality.ChatChunk, error) {
+	payload, err := a.translateRequest(req, true)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := a.client.Stream(ctx, http.MethodPost, "/v1/messages", payload,
+		withBetas(requestBetas(req)...), transport.WithRetryable())
+	if err != nil {
+		return nil, err
+	}
+	return streaming.Decode(ctx, a.client.ProviderName(), resp.Body, modality.FailedChunk, func(dst chan<- modality.ChatChunk) error {
+		return decodeStream(ctx, resp.Body, core.FirstNonEmpty(req.Model, a.model), dst)
+	}), nil
+}
+
+// CountTokens asks the API how many input tokens a request holds.
+func (a *ChatAdapter) CountTokens(ctx context.Context, req *modality.ChatRequest) (*modality.TokenCountResult, error) {
+	translated, err := a.translateRequest(req, false)
+	if err != nil {
+		return nil, err
+	}
+	payload := countTokensRequest{
+		Model:      translated.Model,
+		Messages:   translated.Messages,
+		System:     translated.System,
+		Tools:      translated.Tools,
+		ToolChoice: translated.ToolChoice,
+	}
+	var response struct {
+		InputTokens *int `json:"input_tokens"`
+	}
+	if err := a.client.JSONValidate(ctx, http.MethodPost, "/v1/messages/count_tokens", payload, &response, func() error {
+		if response.InputTokens == nil || *response.InputTokens < 0 {
+			return apierror.InvalidResponse("Anthropic returned an invalid token count.")
+		}
+		return nil
+	}, withBetas(requestBetas(req)...), transport.WithRetryable()); err != nil {
+		return nil, err
+	}
 	return &modality.TokenCountResult{
-		InputTokens: response.InputTokens,
+		InputTokens: *response.InputTokens,
 		Source:      modality.TokenCountSourceProviderReported,
 		Notes: []string{
 			"input tokens were returned by Anthropic's native token counting endpoint",
@@ -51,52 +90,6 @@ func (a *ChatAdapter) CountTokens(ctx context.Context, req *modality.ChatRequest
 	}, nil
 }
 
-// anthropicRequestBetas derives the anthropic-beta feature flags a request needs
-// from its file references and hosted tools.
-func anthropicRequestBetas(req *modality.ChatRequest) []string {
-	if req == nil {
-		return nil
-	}
-	var betas []string
-	add := func(beta string) {
-		for _, existing := range betas {
-			if existing == beta {
-				return
-			}
-		}
-		betas = append(betas, beta)
-	}
-	for _, message := range req.Messages {
-		for _, part := range message.Content.Parts {
-			if (part.Type == "file" && part.File != nil && strings.TrimSpace(part.File.FileID) != "") ||
-				(part.Type == "document" && part.Document != nil && strings.TrimSpace(part.Document.FileID) != "") {
-				add("files-api-2025-04-14")
-			}
-		}
-	}
-	for _, tool := range req.Tools {
-		if tool.Type != "hosted" || tool.Hosted == nil {
-			continue
-		}
-		switch strings.TrimSpace(tool.Hosted.Name) {
-		case "code_interpreter":
-			add("code-execution-2026-01-20")
-		case "computer_use":
-			add("computer-use-2025-11-24")
-		case "url_context":
-			add("web-fetch-2026-02-09")
-		case "mcp":
-			add("mcp-client-2025-04-04")
-		}
-	}
-	return betas
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if strings.TrimSpace(value) != "" {
-			return value
-		}
-	}
-	return ""
+func (a *ChatAdapter) wireModel(requestModel string) string {
+	return core.ProviderModelName(requestModel, a.model)
 }

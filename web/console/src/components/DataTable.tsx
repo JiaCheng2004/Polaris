@@ -29,7 +29,7 @@ export function DataTable<T>({
         <thead>
           <tr>
             {columns.map((c) => (
-              <th key={c.key} style={{ textAlign: c.align ?? "left" }}>
+              <th key={c.key} className={c.align === "right" ? "align-right" : undefined}>
                 {c.header}
               </th>
             ))}
@@ -41,8 +41,7 @@ export function DataTable<T>({
               {columns.map((c) => (
                 <td
                   key={c.key}
-                  className={c.mono ? "num" : undefined}
-                  style={{ textAlign: c.align ?? "left" }}
+                  className={`${c.mono ? "num " : ""}${c.align === "right" ? "align-right" : ""}`.trim() || undefined}
                 >
                   {c.render(row)}
                 </td>

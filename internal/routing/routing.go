@@ -1,188 +1,160 @@
-// Package routing orders provider candidates for a request according to a
-// per-route strategy (static, round-robin, weighted, least-latency,
-// cost-optimized, adaptive), consuming live provider health from the reliability
-// manager. The default "static" strategy returns candidates unchanged, so
-// behavior is byte-identical to the configured fallback order until an operator
-// opts into a strategy. A Router holds the small amount of cross-request state
-// that round-robin needs; every other strategy is a pure function of the inputs.
+// Package routing decides in which order to try the models that could serve a
+// request.
 package routing
 
 import (
-	"sort"
+	"cmp"
+	"math"
+	"slices"
 	"sync"
+	"sync/atomic"
+	"time"
 )
 
-// Strategy names.
+// Strategies. Any other name means the static one.
 const (
-	StrategyStatic        = "static"
-	StrategyRoundRobin    = "round_robin"
-	StrategyWeighted      = "weighted"
-	StrategyLeastLatency  = "least_latency"
-	StrategyCostOptimized = "cost_optimized"
-	StrategyAdaptive      = "adaptive"
+	Static        = "static"         // the configured order
+	RoundRobin    = "round_robin"    // every model takes its turn
+	LeastLatency  = "least_latency"  // the shortest time until an answer, retries included
+	CostOptimized = "cost_optimized" // the lowest price
+	Adaptive      = "adaptive"       // the best mixture of success, latency and price
 )
 
-// Candidate is one routable target (a resolved model on a provider).
+// Candidate is a model that could serve the request.
 type Candidate struct {
-	ModelID   string
-	Provider  string  // slug used for health lookup
-	Weight    int     // relative weight for weighted/round-robin (default 1)
-	CostPer1K float64 // estimated $/1K tokens for cost/adaptive (0 = unknown)
+	Refused   bool          // it would not be admitted now
+	ErrorRate float64       // share of its recent requests that failed
+	Latency   time.Duration // until it begins to answer, or 0 if unknown
+	Inflight  int           // how many requests it is serving
+	Price     float64       // of a typical request, or infinite if unknown
 }
 
-// Health is a provider's current health for routing decisions.
-type Health struct {
-	Score       float64 // 0..1, 1 = healthy
-	LatencyMs   float64 // EWMA latency estimate
-	BreakerOpen bool
-}
+// Weights sets how much each quality counts for the adaptive strategy. If all
+// are 0 the defaults apply.
+type Weights struct{ Success, Latency, Cost float64 }
 
-// HealthFunc returns health for a provider slug. A nil HealthFunc yields
-// zero-value (neutral) health for every provider.
-type HealthFunc func(provider string) Health
-
-// AdaptiveWeights tunes the adaptive score. Zero values fall back to defaults
-// (0.5 success, 0.3 latency, 0.2 cost).
-type AdaptiveWeights struct {
-	Success float64
-	Latency float64
-	Cost    float64
-}
-
-func (w AdaptiveWeights) withDefaults() AdaptiveWeights {
-	if w.Success == 0 && w.Latency == 0 && w.Cost == 0 {
-		return AdaptiveWeights{Success: 0.5, Latency: 0.3, Cost: 0.2}
-	}
-	return w
-}
-
-// Router applies a strategy to order candidates. It is safe for concurrent use.
+// Router orders candidates. The zero value is ready to use.
 type Router struct {
-	mu sync.Mutex
-	rr map[string]int
+	turns sync.Map // route -> *atomic.Int64
 }
 
-// NewRouter builds an empty Router.
-func NewRouter() *Router { return &Router{rr: make(map[string]int)} }
-
-// Order returns candidates ordered by strategy. Open-breaker targets are demoted
-// to the tail (never removed, so a single-provider deployment still attempts the
-// best available). key identifies the route for round-robin state. The input
-// slice is never mutated. For the static strategy the input order is returned
-// unchanged.
-func (r *Router) Order(key, strategy string, candidates []Candidate, health HealthFunc, weights AdaptiveWeights) []Candidate {
-	if len(candidates) <= 1 || strategy == "" || strategy == StrategyStatic {
-		return candidates
+// Order returns the positions of candidates in the order in which to try them.
+// Unless the order is static, those that would be refused come last. They are
+// never left out, because the refusal can end at any time. Route names the
+// request whose turns the round-robin strategy counts.
+func (r *Router) Order(route, strategy string, candidates []Candidate, weights Weights) []int {
+	order := make([]int, len(candidates))
+	for i := range order {
+		order[i] = i
 	}
-	if health == nil {
-		health = func(string) Health { return Health{} }
-	}
-
-	// Partition into healthy (breaker closed) and demoted (breaker open),
-	// preserving relative order within each partition.
-	healthy := make([]Candidate, 0, len(candidates))
-	demoted := make([]Candidate, 0)
-	for _, c := range candidates {
-		if health(c.Provider).BreakerOpen {
-			demoted = append(demoted, c)
-		} else {
-			healthy = append(healthy, c)
-		}
-	}
-
+	var rate func([]Candidate, Weights) []float64
 	switch strategy {
-	case StrategyLeastLatency:
-		healthy = orderLeastLatency(healthy, health)
-	case StrategyCostOptimized:
-		healthy = orderCost(healthy)
-	case StrategyAdaptive:
-		healthy = orderAdaptive(healthy, health, weights.withDefaults())
-	case StrategyWeighted:
-		healthy = orderWeighted(healthy)
-	case StrategyRoundRobin:
-		healthy = r.orderRoundRobin(key, healthy)
+	case RoundRobin:
+		rate = equal
+	case LeastLatency:
+		rate = byLatency
+	case CostOptimized:
+		rate = byPrice
+	case Adaptive:
+		rate = byMixture
 	default:
-		// Unknown strategy behaves as static within the healthy set.
+		return order
 	}
-	return append(healthy, demoted...)
-}
 
-// orderLeastLatency sorts by EWMA latency ascending (stable; unknown latency
-// sorts as best so a cold provider gets a chance).
-func orderLeastLatency(cands []Candidate, health HealthFunc) []Candidate {
-	out := append([]Candidate(nil), cands...)
-	sort.SliceStable(out, func(i, j int) bool {
-		return health(out[i].Provider).LatencyMs < health(out[j].Provider).LatencyMs
+	ratings := rate(candidates, weights) // the lowest is the best
+	slices.SortStableFunc(order, func(a, b int) int {
+		if refused := candidates[a].Refused; refused != candidates[b].Refused {
+			if refused {
+				return 1
+			}
+			return -1
+		}
+		return cmp.Compare(ratings[a], ratings[b])
 	})
-	return out
+	if strategy == RoundRobin {
+		order = r.rotate(route, order, candidates)
+	}
+	return order
 }
 
-// orderCost sorts by estimated cost ascending; unknown cost (0) sorts last so a
-// priced provider is preferred.
-func orderCost(cands []Candidate) []Candidate {
-	out := append([]Candidate(nil), cands...)
-	sort.SliceStable(out, func(i, j int) bool {
-		ci, cj := out[i].CostPer1K, out[j].CostPer1K
-		if ci == 0 {
-			return false
-		}
-		if cj == 0 {
-			return true
-		}
-		return ci < cj
-	})
-	return out
+// rotate moves the turn on among the candidates that would be admitted.
+func (r *Router) rotate(route string, order []int, candidates []Candidate) []int {
+	available := slices.IndexFunc(order, func(i int) bool { return candidates[i].Refused })
+	if available < 0 {
+		available = len(order)
+	}
+	if available < 2 {
+		return order
+	}
+	turn, _ := r.turns.LoadOrStore(route, new(atomic.Int64))
+	first := int((turn.(*atomic.Int64).Add(1) - 1) % int64(available))
+	return slices.Concat(order[first:available], order[:first], order[available:])
 }
 
-// orderAdaptive sorts by a blended score descending.
-func orderAdaptive(cands []Candidate, health HealthFunc, w AdaptiveWeights) []Candidate {
-	maxLat, maxCost := 1.0, 1.0
-	for _, c := range cands {
-		if l := health(c.Provider).LatencyMs; l > maxLat {
-			maxLat = l
+func equal(candidates []Candidate, _ Weights) []float64 { return make([]float64, len(candidates)) }
+
+// byLatency expects a model that fails every second time to need two attempts.
+func byLatency(candidates []Candidate, _ Weights) []float64 {
+	ratings := make([]float64, len(candidates))
+	for i, c := range candidates {
+		ratings[i] = c.latency() / (1 - c.ErrorRate)
+	}
+	return ratings
+}
+
+func byPrice(candidates []Candidate, _ Weights) []float64 {
+	ratings := make([]float64, len(candidates))
+	for i, c := range candidates {
+		ratings[i] = c.Price
+	}
+	return ratings
+}
+
+func byMixture(candidates []Candidate, weights Weights) []float64 {
+	if weights == (Weights{}) {
+		weights = Weights{Success: 0.5, Latency: 0.3, Cost: 0.2}
+	}
+	var slowest, dearest float64
+	for _, c := range candidates {
+		if latency := c.latency(); !math.IsInf(latency, 1) {
+			slowest = max(slowest, latency)
 		}
-		if c.CostPer1K > maxCost {
-			maxCost = c.CostPer1K
+		if !math.IsInf(c.Price, 1) {
+			dearest = max(dearest, c.Price)
 		}
 	}
-	score := func(c Candidate) float64 {
-		h := health(c.Provider)
-		latNorm := h.LatencyMs / maxLat
-		costNorm := c.CostPer1K / maxCost
-		return w.Success*h.Score + w.Latency*(1-latNorm) + w.Cost*(1-costNorm)
+	ratings := make([]float64, len(candidates))
+	for i, c := range candidates {
+		ratings[i] = weights.Success*c.ErrorRate +
+			weights.Latency*share(c.latency(), slowest) +
+			weights.Cost*share(c.Price, dearest)
 	}
-	out := append([]Candidate(nil), cands...)
-	sort.SliceStable(out, func(i, j int) bool { return score(out[i]) > score(out[j]) })
-	return out
+	return ratings
 }
 
-// orderWeighted sorts by weight descending (stable), so higher-weight targets
-// are preferred while the order remains deterministic.
-func orderWeighted(cands []Candidate) []Candidate {
-	out := append([]Candidate(nil), cands...)
-	sort.SliceStable(out, func(i, j int) bool { return weightOf(out[i]) > weightOf(out[j]) })
-	return out
-}
-
-// orderRoundRobin rotates the healthy set by a per-key counter so successive
-// requests start at different candidates.
-func (r *Router) orderRoundRobin(key string, cands []Candidate) []Candidate {
-	if len(cands) <= 1 {
-		return cands
+// latency returns seconds. A model that nothing is known about gets the best
+// value, because only a request can tell. As soon as one is on its way, or if
+// all have failed, the model gets the worst value: it must not draw the entire
+// traffic before it has proven itself.
+func (c Candidate) latency() float64 {
+	switch {
+	case c.Latency > 0:
+		return c.Latency.Seconds()
+	case c.Inflight == 0 && c.ErrorRate == 0:
+		return 0
+	default:
+		return math.Inf(1)
 	}
-	r.mu.Lock()
-	start := r.rr[key] % len(cands)
-	r.rr[key] = (r.rr[key] + 1) % len(cands)
-	r.mu.Unlock()
-	out := make([]Candidate, 0, len(cands))
-	out = append(out, cands[start:]...)
-	out = append(out, cands[:start]...)
-	return out
 }
 
-func weightOf(c Candidate) int {
-	if c.Weight <= 0 {
+// share maps a value to the range from 0 to 1, where 1 is as bad as largest.
+func share(value, largest float64) float64 {
+	switch {
+	case value == 0:
+		return 0
+	case math.IsInf(value, 1) || largest == 0:
 		return 1
+	default:
+		return value / largest
 	}
-	return c.Weight
 }

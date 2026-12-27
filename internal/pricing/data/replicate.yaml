@@ -1,0 +1,19 @@
+version: 1
+models:
+  replicate/google/veo-3.1:
+    source: https://replicate.com/google/veo-3.1
+    effective_from: 2026-12-23
+    pricing: { output_per_video_second: 0.20, output_per_video_second_with_audio: 0.40 }
+
+  replicate/google/veo-3.1-fast:
+    source: https://replicate.com/google/veo-3.1-fast
+    effective_from: 2026-12-23
+    pricing: { output_per_video_second: 0.10, output_per_video_second_with_audio: 0.15 }
+
+  replicate/minimax/hailuo-02:
+    source: https://replicate.com/minimax/hailuo-02
+    effective_from: 2026-12-23
+    notes: Replicate bills per video. 1080p costs $0.48 for 6 seconds, 768p $0.27 for 6 and $0.45 for 10. 1080p is the default.
+    pricing: { output_per_video_second: 0.08 }
+    resolutions:
+      768p: { output_per_video_second: 0.045 }

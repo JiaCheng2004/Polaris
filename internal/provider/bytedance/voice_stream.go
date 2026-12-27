@@ -14,7 +14,9 @@ import (
 	"time"
 
 	"github.com/JiaCheng2004/Polaris/internal/apierror"
+	"github.com/JiaCheng2004/Polaris/internal/execution"
 	"github.com/JiaCheng2004/Polaris/internal/modality"
+	"github.com/JiaCheng2004/Polaris/internal/transport"
 	"github.com/gorilla/websocket"
 )
 
@@ -44,6 +46,7 @@ type streamingTranscriptionSession struct {
 	mu      sync.Mutex
 
 	conn       *websocket.Conn
+	attempt    *execution.Attempt
 	started    bool
 	closed     bool
 	audioBytes int
@@ -52,10 +55,11 @@ type streamingTranscriptionSession struct {
 	segments   []modality.TranscriptSegment
 	segmentSet map[string]struct{}
 
-	startOnce sync.Once
-	startErr  error
-	closeOnce sync.Once
-	counter   uint64
+	startOnce   sync.Once
+	startErr    error
+	closeOnce   sync.Once
+	counter     atomic.Uint64
+	idleTimeout time.Duration
 }
 
 type streamingASRRequest struct {
@@ -103,15 +107,20 @@ func (a *streamingTranscriptionAdapter) ConnectStreamingTranscription(ctx contex
 	if err != nil {
 		return nil, err
 	}
+	idleTimeout := execution.StreamIdleTimeout(ctx)
+	if idleTimeout <= 0 {
+		idleTimeout = providerWebSocketIdleTimeout
+	}
 	return &streamingTranscriptionSession{
-		ctx:        ctx,
-		adapter:    a,
-		cfg:        *normalized,
-		events:     make(chan modality.StreamingTranscriptionServerEvent, 64),
-		closeCh:    make(chan struct{}),
-		connectID:  newRealtimeSessionID(),
-		startReady: make(chan error, 1),
-		segmentSet: map[string]struct{}{},
+		ctx:         ctx,
+		adapter:     a,
+		cfg:         *normalized,
+		events:      make(chan modality.StreamingTranscriptionServerEvent, 64),
+		closeCh:     make(chan struct{}),
+		connectID:   newRealtimeSessionID(),
+		startReady:  make(chan error, 1),
+		segmentSet:  map[string]struct{}{},
+		idleTimeout: idleTimeout,
 	}, nil
 }
 
@@ -130,10 +139,10 @@ func (a *streamingTranscriptionAdapter) normalizeConfig(cfg *modality.StreamingT
 		normalized.SampleRateHz = 16000
 	}
 	if normalized.SampleRateHz != 16000 {
-		return nil, apierror.NewError(http.StatusBadRequest, "invalid_request_error", "unsupported_sample_rate", "sample_rate_hz", "Only 16000 Hz streaming transcription sessions are supported.")
+		return nil, apierror.InvalidRequest("unsupported_sample_rate", "sample_rate_hz", "Only 16000 Hz streaming transcription sessions are supported.")
 	}
 	if normalized.InputAudioFormat != modality.AudioFormatPCM16 {
-		return nil, apierror.NewError(http.StatusBadRequest, "invalid_request_error", "unsupported_input_audio_format", "input_audio_format", "Only pcm16 input audio is supported.")
+		return nil, apierror.InvalidRequest("unsupported_input_audio_format", "input_audio_format", "Only pcm16 input audio is supported.")
 	}
 	if normalized.InterimResults == nil {
 		value := true
@@ -145,7 +154,7 @@ func (a *streamingTranscriptionAdapter) normalizeConfig(cfg *modality.StreamingT
 	}
 	streamURL := a.streamURL()
 	if strings.TrimSpace(normalized.Language) != "" && !strings.Contains(streamURL, "bigmodel_nostream") {
-		return nil, apierror.NewError(http.StatusBadRequest, "invalid_request_error", "unsupported_language", "language", "ByteDance streaming transcription only accepts 'language' on the bigmodel_nostream endpoint.")
+		return nil, apierror.InvalidRequest("unsupported_language", "language", "ByteDance streaming transcription only accepts 'language' on the bigmodel_nostream endpoint.")
 	}
 	return &normalized, nil
 }
@@ -175,7 +184,7 @@ func (s *streamingTranscriptionSession) Send(event modality.StreamingTranscripti
 	case modality.StreamingTranscriptionClientEventSessionClose:
 		return s.Close()
 	default:
-		return apierror.NewError(http.StatusBadRequest, "invalid_request_error", "unknown_event_type", "type", "Unknown streaming transcription client event type.")
+		return apierror.InvalidRequest("unknown_event_type", "type", "Unknown streaming transcription client event type.")
 	}
 }
 
@@ -188,13 +197,17 @@ func (s *streamingTranscriptionSession) Close() error {
 		s.mu.Lock()
 		s.closed = true
 		conn := s.conn
+		attempt := s.attempt
 		s.mu.Unlock()
 
 		close(s.closeCh)
 		if conn != nil {
+			s.writeMu.Lock()
 			_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second))
+			s.writeMu.Unlock()
 			_ = conn.Close()
 		}
+		attempt.Finish()
 	})
 	return nil
 }
@@ -206,16 +219,16 @@ func (s *streamingTranscriptionSession) updateSession(update *modality.Streaming
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if strings.TrimSpace(update.Model) != "" && strings.TrimSpace(update.Model) != strings.TrimSpace(s.cfg.Model) {
-		return apierror.NewError(http.StatusBadRequest, "invalid_request_error", "model_immutable", "model", "Streaming transcription session model cannot be changed after creation.")
+		return apierror.InvalidRequest("model_immutable", "model", "Streaming transcription session model cannot be changed after creation.")
 	}
 	if update.InputAudioFormat != "" && update.InputAudioFormat != modality.AudioFormatPCM16 {
-		return apierror.NewError(http.StatusBadRequest, "invalid_request_error", "unsupported_input_audio_format", "input_audio_format", "Only pcm16 input audio is supported.")
+		return apierror.InvalidRequest("unsupported_input_audio_format", "input_audio_format", "Only pcm16 input audio is supported.")
 	}
 	if update.SampleRateHz != 0 && update.SampleRateHz != 16000 {
-		return apierror.NewError(http.StatusBadRequest, "invalid_request_error", "unsupported_sample_rate", "sample_rate_hz", "Only 16000 Hz streaming transcription sessions are supported.")
+		return apierror.InvalidRequest("unsupported_sample_rate", "sample_rate_hz", "Only 16000 Hz streaming transcription sessions are supported.")
 	}
 	if s.started && strings.TrimSpace(update.Language) != "" && update.Language != s.cfg.Language {
-		return apierror.NewError(http.StatusBadRequest, "invalid_request_error", "language_immutable", "language", "Streaming transcription language cannot be changed after the provider session starts.")
+		return apierror.InvalidRequest("language_immutable", "language", "Streaming transcription language cannot be changed after the provider session starts.")
 	}
 	if strings.TrimSpace(update.Language) != "" {
 		s.cfg.Language = strings.TrimSpace(update.Language)
@@ -238,10 +251,10 @@ func (s *streamingTranscriptionSession) updateSession(update *modality.Streaming
 func (s *streamingTranscriptionSession) appendAudio(encoded string) error {
 	payload, err := base64.StdEncoding.DecodeString(strings.TrimSpace(encoded))
 	if err != nil {
-		return apierror.NewError(http.StatusBadRequest, "invalid_request_error", "invalid_audio", "audio", "Audio payload must be valid base64.")
+		return apierror.InvalidRequest("invalid_audio", "audio", "Audio payload must be valid base64.")
 	}
 	if len(payload) == 0 {
-		return apierror.NewError(http.StatusBadRequest, "invalid_request_error", "missing_audio", "audio", "Audio payload must not be empty.")
+		return apierror.InvalidRequest("missing_audio", "audio", "Audio payload must not be empty.")
 	}
 	if err := s.ensureStarted(); err != nil {
 		return err
@@ -264,7 +277,7 @@ func (s *streamingTranscriptionSession) commitAudio() error {
 	pending := s.audioBytes
 	s.mu.Unlock()
 	if pending == 0 {
-		return apierror.NewError(http.StatusBadRequest, "invalid_request_error", "missing_audio", "audio", "No buffered audio is available to commit.")
+		return apierror.InvalidRequest("missing_audio", "audio", "No buffered audio is available to commit.")
 	}
 	if err := s.ensureStarted(); err != nil {
 		return err
@@ -326,11 +339,17 @@ func (s *streamingTranscriptionSession) start() error {
 	headers.Set("X-Api-Connect-Id", s.connectID)
 
 	dialer := websocket.Dialer{HandshakeTimeout: 30 * time.Second}
-	conn, resp, err := dialer.DialContext(s.ctx, wsURL, headers)
+	conn, attempt, resp, err := transport.DialWebSocket(s.ctx, "bytedance", &dialer, wsURL, headers)
 	if err != nil {
 		if resp != nil && resp.StatusCode > 0 {
 			return apierror.NewError(http.StatusBadGateway, "provider_error", "provider_transport_error", "", fmt.Sprintf("ByteDance streaming transcription handshake failed with status %d.", resp.StatusCode))
 		}
+		return translateTransportError(err, "ByteDance")
+	}
+	if err := configureProviderWebSocket(conn, s.idleTimeout); err != nil {
+		_ = conn.Close()
+		attempt.Fail(err)
+		attempt.Finish()
 		return translateTransportError(err, "ByteDance")
 	}
 
@@ -338,17 +357,41 @@ func (s *streamingTranscriptionSession) start() error {
 	frame, err := encodeStreamingASRRequest(request)
 	if err != nil {
 		_ = conn.Close()
+		attempt.Finish()
 		return apierror.NewError(http.StatusInternalServerError, "internal_error", "internal_error", "", "Failed to encode streaming transcription request.")
+	}
+	if err := conn.SetWriteDeadline(time.Now().Add(providerWebSocketWriteTimeout)); err != nil {
+		_ = conn.Close()
+		attempt.Fail(err)
+		attempt.Finish()
+		return translateTransportError(err, "ByteDance")
 	}
 	if err := conn.WriteMessage(websocket.BinaryMessage, frame); err != nil {
 		_ = conn.Close()
+		attempt.Fail(err)
+		attempt.Finish()
 		return translateTransportError(err, "ByteDance")
 	}
 
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		_ = conn.Close()
+		attempt.Finish()
+		return apierror.NewError(http.StatusGone, "invalid_request_error", "session_closed", "", "Streaming transcription session is closed.")
+	}
 	s.conn = conn
+	s.attempt = attempt
 	s.started = true
 	s.mu.Unlock()
+	go func() {
+		select {
+		case <-s.ctx.Done():
+			_ = s.Close()
+		case <-s.closeCh:
+		}
+	}()
+	go runProviderWebSocketHeartbeat(s.ctx, s.closeCh, conn, s.idleTimeout)
 
 	go s.readLoop(conn)
 	s.signalStart(nil)
@@ -390,6 +433,11 @@ func (s *streamingTranscriptionSession) readLoop(conn *websocket.Conn) {
 		default:
 		}
 
+		if err := refreshProviderWebSocketDeadline(conn, s.idleTimeout); err != nil {
+			s.attempt.Fail(err)
+			s.emitError(translateTransportError(err, "ByteDance"))
+			return
+		}
 		messageType, payload, err := conn.ReadMessage()
 		if err != nil {
 			select {
@@ -397,9 +445,10 @@ func (s *streamingTranscriptionSession) readLoop(conn *websocket.Conn) {
 				return
 			default:
 			}
-			err := apierror.NewError(http.StatusBadGateway, "provider_error", "provider_transport_error", "", "ByteDance streaming transcription connection closed unexpectedly.")
-			s.emitError(err)
-			s.signalStart(err)
+			apiErr := apierror.NewError(http.StatusBadGateway, "provider_error", "provider_transport_error", "", "ByteDance streaming transcription connection closed unexpectedly.")
+			s.attempt.Fail(apiErr)
+			s.emitError(apiErr)
+			s.signalStart(apiErr)
 			return
 		}
 		if messageType != websocket.BinaryMessage {
@@ -407,12 +456,14 @@ func (s *streamingTranscriptionSession) readLoop(conn *websocket.Conn) {
 		}
 		frame, err := decodeStreamingASRFrame(payload)
 		if err != nil {
-			apiErr := apierror.NewError(http.StatusBadGateway, "provider_error", "provider_invalid_response", "", "ByteDance returned an invalid streaming transcription frame.")
+			apiErr := apierror.InvalidResponse("ByteDance returned an invalid streaming transcription frame.")
+			s.attempt.Fail(apiErr)
 			s.emitError(apiErr)
 			s.signalStart(apiErr)
 			return
 		}
 		if err := s.handleFrame(frame); err != nil {
+			s.attempt.Fail(err)
 			s.emitError(err)
 			s.signalStart(err)
 			return
@@ -425,7 +476,7 @@ func (s *streamingTranscriptionSession) handleFrame(frame streamingASRFrame) err
 	case streamingASRMessageTypeFullServer:
 		var payload sttResponse
 		if err := json.Unmarshal(frame.Payload, &payload); err != nil {
-			return apierror.NewError(http.StatusBadGateway, "provider_error", "provider_invalid_response", "", "ByteDance returned an invalid streaming transcription payload.")
+			return apierror.InvalidResponse("ByteDance returned an invalid streaming transcription payload.")
 		}
 		return s.handleResponse(frame, payload)
 	case streamingASRMessageTypeError:
@@ -454,17 +505,10 @@ func (s *streamingTranscriptionSession) handleResponse(frame streamingASRFrame, 
 	}
 	for _, segment := range segments {
 		if s.shouldReturnUtterances() {
-			seg := modality.StreamingTranscriptSegment{
-				ID:    segment.ID,
-				Start: segment.Start,
-				End:   segment.End,
-				Text:  segment.Text,
-				Final: true,
-			}
 			s.emit(modality.StreamingTranscriptionServerEvent{
 				Type:    modality.StreamingTranscriptionServerEventTranscriptSegment,
 				EventID: s.nextEventID(),
-				Segment: &seg,
+				Segment: &segment,
 			})
 		}
 	}
@@ -476,7 +520,6 @@ func (s *streamingTranscriptionSession) handleResponse(frame streamingASRFrame, 
 		Text:     s.lastText,
 		Language: strings.TrimSpace(s.cfg.Language),
 		Duration: s.lastDurSec,
-		Format:   "json",
 	}
 	if returnUtterances {
 		transcript.Segments = append([]modality.TranscriptSegment(nil), s.segments...)
@@ -563,6 +606,9 @@ func (s *streamingTranscriptionSession) writeBinary(payload []byte) error {
 	if conn == nil {
 		return apierror.NewError(http.StatusBadGateway, "provider_error", "provider_transport_error", "", "ByteDance streaming transcription connection is not available.")
 	}
+	if err := conn.SetWriteDeadline(time.Now().Add(providerWebSocketWriteTimeout)); err != nil {
+		return translateTransportError(err, "ByteDance")
+	}
 	if err := conn.WriteMessage(websocket.BinaryMessage, payload); err != nil {
 		return translateTransportError(err, "ByteDance")
 	}
@@ -595,7 +641,7 @@ func (s *streamingTranscriptionSession) emitError(err error) {
 }
 
 func (s *streamingTranscriptionSession) nextEventID() string {
-	value := atomic.AddUint64(&s.counter, 1)
+	value := s.counter.Add(1)
 	return fmt.Sprintf("evt_%06d", value)
 }
 

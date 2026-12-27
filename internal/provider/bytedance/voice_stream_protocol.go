@@ -76,8 +76,8 @@ func encodeStreamingASRAudio(audio []byte, final bool) ([]byte, error) {
 func encodeStreamingASRFrame(frame streamingASRFrame) ([]byte, error) {
 	var buf bytes.Buffer
 	buf.WriteByte(byte(streamingASRProtocolVersion<<4 | streamingASRHeaderSize))
-	buf.WriteByte(byte(frame.MessageType<<4 | (frame.Flags & 0x0F)))
-	buf.WriteByte(byte((frame.Serialization << 4) | (frame.Compression & 0x0F)))
+	buf.WriteByte(frame.MessageType<<4 | (frame.Flags & 0x0F))
+	buf.WriteByte((frame.Serialization << 4) | (frame.Compression & 0x0F))
 	buf.WriteByte(0)
 
 	sequenceMode := frame.Flags & 0x3

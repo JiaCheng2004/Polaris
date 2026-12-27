@@ -1,7 +1,8 @@
-version: 2
+version: 3
 
 providers:
   anthropic:
+    deployment_id: anthropic-default
     credentials:
       api_key: ${ANTHROPIC_API_KEY}
     transport:
@@ -9,20 +10,12 @@ providers:
       timeout: 120s
       retry:
         max_attempts: 3
-        backoff: exponential
         initial_delay: 1s
     models:
-      use: [claude-opus-4-7, claude-opus-4-6, claude-sonnet-4-6, claude-haiku-4-5-20251001]
-      overrides:
-        claude-haiku-4-5-20251001:
-          context_window: 200000
-          max_output_tokens: 16000
-        claude-opus-4-7:
-          context_window: 200000
-          max_output_tokens: 32000
-        claude-opus-4-6:
-          context_window: 200000
-          max_output_tokens: 32000
-        claude-sonnet-4-6:
-          context_window: 200000
-          max_output_tokens: 16000
+      # Claude Fable 5.2 and Claude Opus 5.6 are refused to organizations with zero data
+      # retention, unless Anthropic made an exception. Use claude-opus-5-5 there.
+      use:
+        - claude-fable-5-2
+        - claude-opus-5-6
+        - claude-sonnet-5-6
+        - claude-haiku-5-5

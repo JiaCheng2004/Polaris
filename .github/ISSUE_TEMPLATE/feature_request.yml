@@ -20,9 +20,15 @@ body:
     id: alternatives
     attributes:
       label: Alternatives considered
+  - type: textarea
+    id: contract
+    attributes:
+      label: Contract and operational impact
+      description: Which protocol/config surface, migration, failure mode, operator workflow, or SDK would change?
   - type: checkboxes
     id: scope
     attributes:
       label: Scope check
       options:
         - label: This fits Polaris as an AI gateway (not an agent/RAG/prompt framework).
+          required: true

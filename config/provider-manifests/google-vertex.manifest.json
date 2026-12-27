@@ -1,0 +1,19 @@
+{
+  "format_version": 1,
+  "manifest": {
+    "provider_id": "google-vertex",
+    "distribution_tier": "experimental",
+    "adapter_revision": "unverified-pre1",
+    "surfaces": [{
+      "name": "predict_long_running",
+      "upstream_revision": "unverified",
+      "stability": "preview",
+      "operations": [
+        {"key":"videos.create","models":{"family":"google-vertex-video-models"},"features":[{"feature":"text_to_video","mode":"native"}],"certification":{"status":"quarantined"}},
+        {"key":"videos.get","models":{"family":"google-vertex-video-models"},"features":[{"feature":"job_poll","mode":"native"}],"certification":{"status":"quarantined"}},
+        {"key":"videos.content","models":{"family":"google-vertex-video-models"},"features":[{"feature":"content_download","mode":"native"}],"certification":{"status":"quarantined"}},
+        {"key":"videos.cancel","models":{"family":"google-vertex-video-models"},"features":[{"feature":"cancellation","mode":"native"}],"certification":{"status":"quarantined"}}
+      ]
+    }]
+  }
+}

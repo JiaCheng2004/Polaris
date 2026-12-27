@@ -1,0 +1,23 @@
+# Release-gate-only production overlay. This proves production lifecycle,
+# migrations, private readiness, and durable dependency wiring without calling
+# a live provider. Quarantined preview operations are enabled only for the
+# non-dispatched OpenAI configuration used by `make production-smoke`;
+# operators must never use this file as deployment configuration.
+
+version: 3
+
+imports:
+  - ./polaris.example.yaml
+
+runtime:
+  security:
+    # Release-gate-only local Compose services intentionally omit TLS. Real
+    # production configurations must leave this false.
+    dangerously_allow_insecure_dependency_transport: true
+  files:
+    storage:
+      s3:
+        use_ssl: false
+  provider_manifests:
+    allow_quarantined: true
+    allow_preview: true

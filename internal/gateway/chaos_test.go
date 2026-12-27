@@ -1,51 +1,32 @@
 package gateway
 
 import (
-	"io"
-	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/JiaCheng2004/Polaris/internal/config"
 	"github.com/JiaCheng2004/Polaris/internal/gateway/middleware"
-	"github.com/JiaCheng2004/Polaris/internal/provider"
 	"github.com/JiaCheng2004/Polaris/internal/reliability"
-	"github.com/JiaCheng2004/Polaris/internal/store/cache"
-	"github.com/gin-gonic/gin"
 )
 
-func chaosEngine(t *testing.T, upstreamURL string, mgr *reliability.Manager) *gin.Engine {
+func chaosEngine(t *testing.T, upstreamURL string, mgr *reliability.Manager) http.Handler {
 	t.Helper()
 	cfg := testConfigWithProviderBaseURLs(t, map[string]string{"openai": upstreamURL + "/v1"})
 	cfg.Auth.Mode = config.AuthModeStatic
 	cfg.Auth.StaticKeys = []config.StaticKeyConfig{
 		{Name: "k", KeyHash: middleware.HashAPIKey("secret"), RateLimit: "1000000/min", AllowedModels: []string{"openai/*"}},
 	}
-	registry, _, err := provider.New(cfg)
-	if err != nil {
-		t.Fatalf("provider.New: %v", err)
-	}
-	engine, err := NewEngine(Dependencies{
-		Config:      cfg,
-		Logger:      slog.New(slog.NewTextHandler(io.Discard, nil)),
-		Store:       testSQLiteStore(t),
-		Cache:       cache.NewMemory(),
-		Registry:    registry,
-		Reliability: mgr,
-	})
-	if err != nil {
-		t.Fatalf("NewEngine: %v", err)
-	}
-	return engine
+	return newGateway(t, Dependencies{Config: cfg, Reliability: mgr})
 }
 
-func chatRequest(engine *gin.Engine) *httptest.ResponseRecorder {
-	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"openai/gpt-4o","messages":[{"role":"user","content":"hi"}]}`))
+func chatRequest(engine http.Handler) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"openai/gpt-6.2-sol","messages":[{"role":"user","content":"hi"}]}`))
 	req.Header.Set("Authorization", "Bearer secret")
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
@@ -127,22 +108,32 @@ func TestChaosFaultMatrix(t *testing.T) {
 	}
 }
 
-// TestChaosFlappingUpstreamTripsBreaker proves that sustained provider failures
-// poison health and open the circuit breaker (fed via the transport observer).
+// A provider that keeps failing is left alone for a while.
 func TestChaosFlappingUpstreamTripsBreaker(t *testing.T) {
+	var calls atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
 		w.WriteHeader(http.StatusInternalServerError)
 		_, _ = w.Write([]byte(`{"error":{"message":"boom","type":"server_error"}}`))
 	}))
 	defer upstream.Close()
+	manager := reliability.NewManager(reliability.Config{Breaker: reliability.BreakerConfig{ErrorRate: 0.5, MinSamples: 5, OpenFor: time.Minute}}, nil)
+	engine := chaosEngine(t, upstream.URL, manager)
 
-	mgr := reliability.NewManager(reliability.Config{Breaker: reliability.BreakerConfig{ErrorRate: 0.5, MinSamples: 5}}, nil)
-	// Feed the manager directly (in a real process the transport observer does this
-	// for every attempt; here we assert the breaker logic end-to-end).
-	for i := 0; i < 12; i++ {
-		mgr.Report("openai", false, 5*time.Millisecond)
+	for range 12 {
+		if response := chatRequest(engine); response.Code < http.StatusInternalServerError {
+			t.Fatalf("response = %d %s", response.Code, response.Body)
+		}
 	}
-	if h := mgr.Health("openai"); h.Breaker != reliability.Open {
-		t.Fatalf("breaker = %v after sustained 5xx, want open", h.Breaker)
+	if !manager.Health("openai", "openai/gpt-6.2-sol").Refused {
+		t.Fatal("the circuit is closed after a dozen failures")
+	}
+	before := calls.Load()
+	response := chatRequest(engine)
+	if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), `"provider_unavailable"`) {
+		t.Errorf("response of an open circuit = %d %s", response.Code, response.Body)
+	}
+	if calls.Load() != before {
+		t.Error("the provider was called although its circuit is open")
 	}
 }

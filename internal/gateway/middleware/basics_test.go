@@ -8,16 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/JiaCheng2004/Polaris/internal/config"
-	"github.com/JiaCheng2004/Polaris/internal/gateway/metrics"
-	gwruntime "github.com/JiaCheng2004/Polaris/internal/gateway/runtime"
 	"github.com/gin-gonic/gin"
 )
-
-func basicsHolder() *gwruntime.Holder {
-	cfg := config.Default()
-	return gwruntime.NewHolder(&cfg, nil)
-}
 
 func discardLog() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
 
@@ -43,50 +35,38 @@ func TestRequestIDHonorsInboundHeader(t *testing.T) {
 	r.Use(RequestID())
 	var id string
 	r.GET("/x", func(c *gin.Context) { id = GetRequestID(c); c.Status(http.StatusOK) })
-	req := httptest.NewRequest(http.MethodGet, "/x", nil)
-	req.Header.Set("X-Request-ID", "abc123")
-	r.ServeHTTP(httptest.NewRecorder(), req)
-	if id != "abc123" {
-		t.Fatalf("request id = %q, want inbound abc123", id)
-	}
-}
-
-func TestCORSMiddleware(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	holder := basicsHolder()
-	r := gin.New()
-	r.Use(func(c *gin.Context) { SetRuntimeSnapshot(c, holder.Current()); c.Next() }, CORS(holder))
-	r.GET("/x", func(c *gin.Context) { c.Status(http.StatusOK) })
-
-	req := httptest.NewRequest(http.MethodGet, "/x", nil)
-	req.Header.Set("Origin", "http://localhost:3000")
-	w := httptest.NewRecorder()
-	r.ServeHTTP(w, req)
-	if w.Header().Get("Access-Control-Allow-Origin") == "" {
-		t.Fatal("CORS did not set Access-Control-Allow-Origin for an allowed origin")
-	}
-}
-
-func TestBodyLimitMiddleware(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	cfg := config.Default()
-	cfg.Server.MaxBodyBytes = 16
-	holder := gwruntime.NewHolder(&cfg, nil)
-	r := gin.New()
-	r.Use(func(c *gin.Context) { SetRuntimeSnapshot(c, holder.Current()); c.Next() }, BodyLimit(holder))
-	r.POST("/x", func(c *gin.Context) {
-		_, err := io.ReadAll(c.Request.Body)
-		if err != nil {
-			c.Status(http.StatusRequestEntityTooLarge)
-			return
+	for _, inbound := range []string{"abc123", "azAZ09-_.:", strings.Repeat("a", maxRequestIDBytes)} {
+		req := httptest.NewRequest(http.MethodGet, "/x", nil)
+		req.Header.Set("X-Request-ID", inbound)
+		r.ServeHTTP(httptest.NewRecorder(), req)
+		if id != inbound {
+			t.Errorf("request id = %q, want the inbound %q", id, inbound)
 		}
-		c.Status(http.StatusOK)
-	})
+	}
+}
 
-	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/x", strings.NewReader(strings.Repeat("a", 1000))))
-	if w.Code != http.StatusRequestEntityTooLarge {
-		t.Fatalf("oversized body status = %d, want 413", w.Code)
+func TestRequestIDReplacesUntrustedInboundValue(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Use(RequestID())
+	var id string
+	r.GET("/x", func(c *gin.Context) { id = GetRequestID(c); c.Status(http.StatusOK) })
+
+	inbounds := []string{strings.Repeat("a", maxRequestIDBytes+1), "contains spaces", "unicode-雪"}
+	for _, neighbour := range "`{@[/;,+" { // of the permitted characters
+		inbounds = append(inbounds, "a"+string(neighbour))
+	}
+	for _, inbound := range inbounds {
+		req := httptest.NewRequest(http.MethodGet, "/x", nil)
+		req.Header.Set("X-Request-ID", inbound)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if id == inbound || !validInboundRequestID(id) {
+			t.Fatalf("request id %q was not replaced with a bounded safe value", inbound)
+		}
+		if got := w.Header().Get("X-Request-ID"); got != id {
+			t.Fatalf("response request id = %q, context id = %q", got, id)
+		}
 	}
 }
 
@@ -99,17 +79,5 @@ func TestRecoveryMiddleware(t *testing.T) {
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/panic", nil))
 	if w.Code != http.StatusInternalServerError {
 		t.Fatalf("recovered panic status = %d, want 500", w.Code)
-	}
-}
-
-func TestLoggerAndMetricsMiddleware(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	r := gin.New()
-	r.Use(Logger(discardLog()), Metrics(metrics.NewRecorder()))
-	r.GET("/x", func(c *gin.Context) { c.Status(http.StatusOK) })
-	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/x", nil))
-	if w.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200", w.Code)
 	}
 }

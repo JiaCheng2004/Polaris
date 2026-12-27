@@ -140,11 +140,8 @@ func TestImageAdapterEdit(t *testing.T) {
 		Model:          "bytedance/seedream-4.5",
 		Prompt:         "Turn this into a poster",
 		Image:          []byte("image-bytes"),
-		ImageFilename:  "input.png",
 		ImageType:      "image/png",
 		Mask:           []byte("mask-bytes"),
-		MaskFilename:   "mask.png",
-		MaskType:       "image/png",
 		ResponseFormat: "url",
 	})
 	if err != nil {

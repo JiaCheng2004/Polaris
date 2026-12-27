@@ -1,14 +1,12 @@
-version: 2
+version: 3
 
 providers:
   mistral:
+    deployment_id: mistral-default
     credentials:
       api_key: ${MISTRAL_API_KEY}
     transport:
       base_url: https://api.mistral.ai/v1
-      timeout: 60s
+      timeout: 120s
     models:
-      use: [mistral-medium-latest]
-      overrides:
-        mistral-medium-latest:
-          context_window: 128000
+      use: [mistral-large-4-0, mistral-small-2603]

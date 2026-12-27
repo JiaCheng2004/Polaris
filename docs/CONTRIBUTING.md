@@ -1,67 +1,112 @@
-# Contributing to Polaris
+# Contributing
 
-## Start Here
+Thank you for improving Polaris. Small changes with a clear reason and a test are the
+easiest to accept.
 
-Read these files before making non-trivial changes:
+| You want to | Start with |
+| --- | --- |
+| correct an error | a pull request with a test that fails without the correction |
+| add a function, or change a design | an [issue](https://github.com/JiaCheng2004/Polaris/issues/new/choose), before you write code |
+| add a provider | [Adding a provider](./ADDING_PROVIDER.md) |
+| report a vulnerability | a [private report](https://github.com/JiaCheng2004/Polaris/blob/main/SECURITY.md), never an issue |
 
-1. `docs/ARCHITECTURE.md`
-2. `docs/API_REFERENCE.md` and `spec/openapi/polaris.v1.yaml` if your work touches HTTP behavior
-3. `docs/ADDING_PROVIDER.md` if your work adds or changes a provider adapter
+The [Code of Conduct](https://github.com/JiaCheng2004/Polaris/blob/main/CODE_OF_CONDUCT.md)
+and [Governance](https://github.com/JiaCheng2004/Polaris/blob/main/GOVERNANCE.md) apply.
 
-`docs/ARCHITECTURE.md` is the source of truth. If a local file disagrees with it, the architecture document wins.
+## Set up
 
-## Dev Loop
+You need Go, Node, and Python in the versions of `.tool-versions`, and Docker for some
+checks. `make toolchain-check` compares them.
 
 ```bash
-make build          # build ./bin/polaris
-make run            # build + run with ./config/polaris.yaml
-make test           # go test -race ./...
-make lint           # golangci-lint
-make check          # all fast static gates (fmt, lint, layering, security, licenses, docs, contract)
-make release-check  # the full repo-local close-out gate
+git clone https://github.com/JiaCheng2004/Polaris.git
+cd Polaris
+make run
 ```
 
-`make help` lists the common targets. The gateway needs no external services to run locally (SQLite + in-memory cache by default); Postgres and Redis are opt-in via config.
+This starts a gateway for evaluation at `http://127.0.0.1:8080`. `./scripts/stack.sh up dev`
+starts the production configuration with all its services.
 
-## Ground Rules
+> [!TIP]
+> No test needs the key of a provider. Export one, such as `OPENAI_API_KEY`, only if you want
+> real answers from your gateway.
 
-- Keep the project boring and dependency-light.
-- Do not add dependencies outside the documented architecture without approval.
-- Providers never import handlers.
-- Handlers never import provider packages directly.
-- Middleware stays generic and cross-cutting.
+## Commands
 
-## Repo Boundaries
+`make help` lists them. The usual ones:
 
-- `internal/modality/`: interface and shared request/response contracts
-- `internal/provider/<name>/`: one provider per PR
-- `internal/gateway/handler/`: HTTP translation layer
-- `internal/gateway/middleware/`: auth, rate limiting, logging, recovery
-- `internal/store/`: database and cache abstractions
-- `pkg/client/`: public Go SDK for implemented Polaris endpoints
+| Command | What it does | Needs |
+| --- | --- | --- |
+| `make test` | all tests with the race detector | Go |
+| `make lint` | style, format, layers, and security of the Go code | Go |
+| `make fmt` | formats the Go code | Go |
+| `make contracts` | checks the API documents, the configuration, and the generated SDK types | Go, Node |
+| `make integration` | tests with PostgreSQL, Valkey, and S3 | Docker |
+| `make check` | all checks that start no server | Go, Node, Python |
+| `make verify` | everything that a release has to pass, which takes long | all of them |
 
-## PR Expectations
+The workflows run the same targets, so what passes here passes there. The scripts behind the
+targets are in `scripts/ci`, and `scripts/tool.sh` has the versions of the Go tools.
 
-- Keep PRs narrow.
-- If you change an endpoint, update `docs/API_REFERENCE.md`, `spec/openapi/polaris.v1.yaml`, and relevant contract fixtures in the same PR.
-- If you change config schema, update `docs/CONFIGURATION.md`, `schema/polaris.config.schema.json`, and `schema/cue/polaris.config.cue`.
-- If you add or change a provider, follow `docs/ADDING_PROVIDER.md` and update `docs/PROVIDERS.md`.
-- If you change the SDK surface, update `README.md`.
-- Prefer one provider per PR.
+The tests that need a server skip themselves in `make test`. To run them against servers of
+your own, set `POLARIS_TEST_POSTGRES_DSN`, `POLARIS_TEST_REDIS_URL`, and
+`POLARIS_TEST_S3_ENDPOINT`.
 
-## Testing Expectations
+## Where things are
 
-- Use `go test -race ./...` as the default test baseline.
-- Use `make config-check` after config loader, config schema, provider snippet, routing snippet, or model catalog changes.
-- Use `make contract-check` after endpoint, route, error envelope, or stable response-shape changes.
-- Use `make release-check` for the repo-local close-out gate.
-- Use `make stack-validate STACK=<name>` for CI-safe Compose validation; reserve `make stack-config STACK=<name>` for local rendered-config debugging.
-- Use `make live-smoke` for the env-gated real-provider matrix when working on shipped provider paths.
-- Use `make load-check` before release when provider quota is available.
-- Adapter tests should use `httptest.NewServer`.
-- Do not hit real provider APIs in tests.
-- Store changes should be covered by integration tests.
+| Place | Content |
+| --- | --- |
+| `spec`, `schema` | the contracts: HTTP, WebSocket events, configuration |
+| `cmd/polaris`, `internal` | the gateway; [Architecture](./ARCHITECTURE.md#packages) describes the packages |
+| `pkg/client`, `sdk/typescript` | the clients |
+| `web/console` | the administrative console |
+| `config`, `deployments` | configurations, images, and Compose stacks |
+| `tests/contract` | tests that hold the documents, the configurations, and the code together |
+| `tests/integration` | tests with real servers |
+| `tests/e2e` | live checks and load checks, which cost money |
 
-## Project Direction
+If two sources contradict each other, this is their order: the contracts in `spec`, the JSON
+Schema of the configuration, [Architecture](./ARCHITECTURE.md), the
+[decision records](./adr/README.md), and [Product scope](./PRODUCT_SCOPE.md). Then correct the
+wrong one, in the same change.
 
-Polaris is production infrastructure, not a breadth-of-providers race. New work should keep the public `/v1` surface wire-stable (the golden suite enforces this), add provider variants only through the model matrix when a real adapter exists, and prioritize capability completeness, routing quality, validation proof, and operational hardening over raw provider count.
+## What belongs into one change
+
+- **The API:** the contract, the code, both clients, [the reference](./API_REFERENCE.md), and
+  the changelog. After a change to the OpenAPI document, run `npm run generate` in
+  `sdk/typescript`. The tests of the gateway compare every request and answer with the
+  contract.
+- **The configuration:** the Go types, the JSON Schema, the examples, and
+  [the page about it](./CONFIGURATION.md). An unknown setting is an error.
+- **The database:** a new file in `internal/durable/schema/migrations`. Never change one that
+  has been released. Migrations only go forward, and the gateways of the previous version
+  have to work until they are replaced.
+- **A provider:** see [Adding a provider](./ADDING_PROVIDER.md).
+- **A new component, a queue for example:** a [decision record](./adr/README.md).
+
+## Code
+
+- Money is an integer number of nano-USD, never a floating-point number.
+- Everything that changes belongs to a project, and the project comes from the caller's key,
+  not from the request.
+- PostgreSQL decides. The cache may be lost at any time.
+- What Polaris cannot do is refused, not ignored.
+- A comment explains why, not what: rules about security, concurrency, formats, and data.
+- A finding of the linter that is wrong gets a comment with its reason, for example
+  `//nolint:gosec // the operator names the file`.
+
+## Tests
+
+Test what can go wrong: malformed and oversized input, callers who hang up, two requests at
+the same time, a crash between two steps. A corrected defect gets a test that fails without
+the correction. No test calls a real provider, except for the live checks.
+
+Examples in the documents are tested, too: `curl` commands against the contract, YAML with the
+loader of the configuration, and links.
+
+## Pull requests
+
+- Commit messages and titles look like `gateway: refuse files of other projects`.
+- Say what users notice, and what operators have to do.
+- Leave out changes that do not belong to the topic.
+- No attribution to assistants or tools, in commits, pull requests, and files.

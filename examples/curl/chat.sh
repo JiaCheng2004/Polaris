@@ -1,35 +1,78 @@
 #!/usr/bin/env bash
-# Chat, streaming, and embeddings against a running Polaris gateway.
-#
-#   export POLARIS_KEY=sk-...
-#   ./chat.sh
+# An answer, a streamed answer, an embedding, and the list of models from a running gateway.
 set -euo pipefail
 
-BASE="${POLARIS_BASE:-http://localhost:8080}"
-KEY="${POLARIS_KEY:?set POLARIS_KEY to your Polaris API key}"
-MODEL="${POLARIS_MODEL:-openai/gpt-4o}"
+BASE="${POLARIS_BASE_URL:-http://localhost:8080}"
+KEY="${POLARIS_API_KEY:-}"
+MODEL="${POLARIS_MODEL:-default-chat}"
+EMBEDDING_MODEL="${POLARIS_EMBEDDING_MODEL:-default-embed}"
 
-echo "== chat completion =="
-curl -sS "$BASE/v1/chat/completions" \
-  -H "Authorization: Bearer $KEY" \
+for value in "$MODEL" "$EMBEDDING_MODEL"; do
+  if [[ ! "$value" =~ ^[A-Za-z0-9._:/-]+$ ]]; then
+    echo "model names may contain only letters, digits, dot, underscore, colon, slash, and hyphen" >&2
+    exit 2
+  fi
+done
+
+# request sends a request to the gateway, with the key if there is one.
+request() {
+  local path="$1"
+  shift
+  curl --fail-with-body --silent --show-error "$BASE$path" ${KEY:+-H "Authorization: Bearer $KEY"} "$@"
+}
+
+echo "== answer =="
+request /v1/interactions \
   -H "Content-Type: application/json" \
-  -d "{\"model\":\"$MODEL\",\"messages\":[{\"role\":\"user\",\"content\":\"Say hello in one word.\"}]}"
+  -H "Accept: application/json" \
+  --data-binary @- <<JSON
+{
+  "protocol_version": "v1",
+  "model": "$MODEL",
+  "input": [{
+    "id": "message_1",
+    "type": "message",
+    "message": {
+      "role": "user",
+      "content": [{"type": "input_text", "text": "Say hello in one word."}]
+    }
+  }],
+  "output": {"modalities": ["text"], "text": {"format": "text"}},
+  "execution": {"loss": {"mode": "error"}}
+}
+JSON
 echo
 
-echo "== streaming chat completion =="
-curl -sS -N "$BASE/v1/chat/completions" \
-  -H "Authorization: Bearer $KEY" \
+echo "== streamed answer =="
+request /v1/interactions --no-buffer \
   -H "Content-Type: application/json" \
-  -d "{\"model\":\"$MODEL\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"Count to three.\"}]}"
+  -H "Accept: text/event-stream" \
+  --data-binary @- <<JSON
+{
+  "protocol_version": "v1",
+  "model": "$MODEL",
+  "input": [{
+    "id": "message_1",
+    "type": "message",
+    "message": {
+      "role": "user",
+      "content": [{"type": "input_text", "text": "Count to three."}]
+    }
+  }],
+  "output": {"modalities": ["text"], "text": {"format": "text"}},
+  "execution": {"loss": {"mode": "error"}}
+}
+JSON
 echo
 
-echo "== embeddings =="
-curl -sS "$BASE/v1/embeddings" \
-  -H "Authorization: Bearer $KEY" \
+echo "== embedding =="
+request /v1/embeddings \
   -H "Content-Type: application/json" \
-  -d '{"model":"openai/text-embedding-3-small","input":"the quick brown fox"}'
+  --data-binary @- <<JSON
+{"model":"$EMBEDDING_MODEL","input":"the quick brown fox"}
+JSON
 echo
 
-echo "== list models =="
-curl -sS "$BASE/v1/models" -H "Authorization: Bearer $KEY"
+echo "== models =="
+request /v1/models
 echo

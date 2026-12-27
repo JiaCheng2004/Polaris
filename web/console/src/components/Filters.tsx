@@ -1,8 +1,4 @@
-export interface Range {
-  from: string;
-  to: string;
-  label: string;
-}
+import type { ReactNode } from "react";
 
 const PRESETS: { days: number; label: string }[] = [
   { days: 1, label: "24h" },
@@ -11,29 +7,16 @@ const PRESETS: { days: number; label: string }[] = [
   { days: 90, label: "90d" },
 ];
 
-export function rangeForDays(days: number): Range {
-  const to = new Date();
-  const from = new Date(to.getTime() - days * 86400_000);
-  return { from: from.toISOString(), to: to.toISOString(), label: `${days}d` };
-}
-
 export function PresetRange({ valueDays, onChange }: { valueDays: number; onChange: (days: number) => void }) {
   return (
-    <div style={{ display: "inline-flex", border: "1px solid var(--border-strong)", borderRadius: "var(--radius-1)", overflow: "hidden" }}>
+    <div className="preset-range" aria-label="Date range">
       {PRESETS.map((p) => (
         <button
+          type="button"
           key={p.days}
           onClick={() => onChange(p.days)}
-          className="num"
-          style={{
-            padding: "6px 12px",
-            fontSize: 12,
-            border: "none",
-            borderRight: "1px solid var(--border)",
-            background: valueDays === p.days ? "var(--accent-weak)" : "var(--surface-1)",
-            color: valueDays === p.days ? "var(--accent)" : "var(--text-2)",
-            cursor: "pointer",
-          }}
+          className={`preset-range-button num${valueDays === p.days ? " active" : ""}`}
+          aria-pressed={valueDays === p.days}
         >
           {p.label}
         </button>
@@ -42,8 +25,6 @@ export function PresetRange({ valueDays, onChange }: { valueDays: number; onChan
   );
 }
 
-export function FilterRow({ children }: { children: React.ReactNode }) {
-  return (
-    <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", marginBottom: 16 }}>{children}</div>
-  );
+export function FilterRow({ children }: { children: ReactNode }) {
+  return <div className="filter-row">{children}</div>;
 }

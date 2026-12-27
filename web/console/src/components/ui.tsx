@@ -1,16 +1,6 @@
-import type { ReactNode } from "react";
-import type { BreakerState } from "../api/types";
+import { cloneElement, isValidElement, useId, type ReactElement, type ReactNode } from "react";
+import { Tray, WarningCircle } from "@phosphor-icons/react";
 
-/**
- * Page header: a title plus an optional right-aligned actions slot. Standard renders
- * it airy and editorial; Advanced renders it as a dense telemetry bar with a hairline
- * rule (styled in base.css by data-mode).
- *
- * Deliberately no subtitle. The nav label already names the page and the content shows
- * what it holds, so a descriptive sub-line only restates the visible — the classic
- * "AI-generated" narration tell. Non-obvious semantics belong at their point of use
- * (a form hint, a column header), not under every heading.
- */
 export function PageHeader({ title, actions }: { title: ReactNode; actions?: ReactNode }) {
   return (
     <header className="page-head">
@@ -22,54 +12,16 @@ export function PageHeader({ title, actions }: { title: ReactNode; actions?: Rea
   );
 }
 
-/**
- * A single dense readout: label over a mono value. Advanced-mode KPI strips are grids
- * of these (hairline-separated, no card chrome) so a technical reader scans many exact
- * figures at once — the information-first counterpart to Standard's animated StatTile.
- */
-export function Readout({
-  label,
-  value,
-  sub,
-  tone,
-}: {
-  label: ReactNode;
-  value: ReactNode;
-  sub?: ReactNode;
-  tone?: string;
-}) {
-  return (
-    <div className="readout">
-      <div className="readout-label">{label}</div>
-      <output className="readout-value num" style={tone ? { color: tone } : undefined}>
-        {value}
-      </output>
-      {sub ? <div className="readout-sub">{sub}</div> : null}
-    </div>
-  );
-}
-
-/** Hairline grid wrapper for Readouts. Columns are fixed-responsive (2/3/4/6) via
- *  container queries in base.css, so a 12-readout strip always fills its rows. */
-export function ReadoutGrid({ children }: { children: ReactNode }) {
-  return <div className="readout-grid">{children}</div>;
-}
-
-export function Panel({
-  title,
-  actions,
-  children,
-  className,
-  reveal,
-}: {
+interface PanelProps {
   title?: ReactNode;
   actions?: ReactNode;
   children: ReactNode;
   className?: string;
-  reveal?: boolean;
-}) {
+}
+
+export function Panel({ title, actions, children, className }: PanelProps) {
   return (
-    <section className={`panel ${className ?? ""}`} {...(reveal ? { "data-reveal": "" } : {})}>
+    <section className={`panel ${className ?? ""}`.trim()}>
       {title !== undefined && (
         <header className="panel-head">
           <h2 className="panel-title">{title}</h2>
@@ -83,87 +35,69 @@ export function Panel({
 
 export function EmptyState({ title, hint }: { title: string; hint?: ReactNode }) {
   return (
-    <div style={{ textAlign: "center", padding: "40px 16px", color: "var(--text-3)" }}>
-      <div style={{ fontSize: 14, color: "var(--text-2)", marginBottom: 6 }}>{title}</div>
-      {hint && <div style={{ fontSize: 12, maxWidth: 420, margin: "0 auto" }}>{hint}</div>}
+    <div className="state state-empty">
+      <Tray className="state-icon" size={24} aria-hidden />
+      <div className="state-title">{title}</div>
+      {hint ? <div className="state-detail">{hint}</div> : null}
     </div>
   );
 }
 
-export function Spinner({ label }: { label?: string }) {
+export function Spinner({ label = "Loading data" }: { label?: string }) {
   return (
-    <div className="meta" role="status" style={{ padding: "16px 0" }}>
-      {label ?? "Loading…"}
+    <div className="state state-loading" role="status" aria-live="polite">
+      <span className="state-title">{label}</span>
+      <span className="skeleton skeleton-wide" aria-hidden />
+      <span className="skeleton skeleton-medium" aria-hidden />
+      <span className="skeleton skeleton-short" aria-hidden />
     </div>
   );
 }
 
-export function ErrorNote({ message }: { message: string }) {
+export function ErrorNote({
+  message,
+  title = "Unable to complete this request",
+}: {
+  message: string;
+  title?: string;
+}) {
   return (
-    <div
-      role="alert"
-      style={{
-        padding: "10px 12px",
-        border: "1px solid var(--danger)",
-        borderRadius: "var(--radius-1)",
-        background: "var(--danger-weak)",
-        color: "var(--danger)",
-        fontSize: 13,
-      }}
-    >
-      {message}
+    <div className="state state-error" role="alert">
+      <WarningCircle className="state-icon" size={20} aria-hidden />
+      <div>
+        <div className="state-title">{title}</div>
+        <div className="state-detail">{message}</div>
+      </div>
     </div>
   );
 }
 
-export function Tag({ children, tone }: { children: ReactNode; tone?: "accent" | "muted" }) {
-  const style =
-    tone === "accent"
-      ? { background: "var(--accent-weak)", color: "var(--accent)" }
-      : undefined;
-  return (
-    <span className="tag" style={style}>
-      {children}
-    </span>
-  );
-}
-
-const BREAKER_STATUS: Record<BreakerState, { color: string; label: string }> = {
-  closed: { color: "var(--status-good)", label: "closed" },
-  half_open: { color: "var(--status-warning)", label: "half-open" },
-  open: { color: "var(--status-critical)", label: "open" },
-};
-
-/** Status pill with a filled dot + text label — never color alone (dataviz rule). */
-export function StatusChip({ state }: { state: BreakerState }) {
-  const s = BREAKER_STATUS[state];
-  return (
-    <span className="tag" style={{ background: "transparent", border: "1px solid var(--border)" }}>
-      <span
-        aria-hidden
-        style={{ width: 8, height: 8, borderRadius: "50%", background: s.color, display: "inline-block" }}
-      />
-      <span style={{ color: "var(--text-1)" }}>{s.label}</span>
-    </span>
-  );
+export function Tag({ children, tone = "muted" }: { children: ReactNode; tone?: "accent" | "muted" }) {
+  return <span className={`tag tag-${tone}`}>{children}</span>;
 }
 
 export function Field({ label, children }: { label: ReactNode; children: ReactNode }) {
+  const generatedId = useId();
+  const child = isValidElement(children)
+    ? cloneElement(children as ReactElement<{ id?: string }>, {
+        id: (children.props as { id?: string }).id ?? generatedId,
+      })
+    : children;
+  const id = isValidElement(child) ? (child.props as { id?: string }).id : generatedId;
+
   return (
-    <div className="field" style={{ marginBottom: 14 }}>
-      <label>{label}</label>
-      {children}
+    <div className="field field-spaced">
+      <label htmlFor={id}>{label}</label>
+      {child}
     </div>
   );
 }
 
 export function KeyVal({ k, children }: { k: ReactNode; children: ReactNode }) {
   return (
-    <div style={{ display: "flex", justifyContent: "space-between", gap: 16, padding: "6px 0" }}>
+    <div className="key-value">
       <span className="meta">{k}</span>
-      <span className="num" style={{ fontSize: 13 }}>
-        {children}
-      </span>
+      <span className="num key-value-value">{children}</span>
     </div>
   );
 }

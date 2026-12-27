@@ -1,34 +1,25 @@
-# 2. Strict, lint-enforced package layering
+# 0002: Enforce inward package dependencies
 
-Status: Accepted
+- Status: accepted
 
 ## Context
 
-A multi-provider, multi-modality gateway accretes coupling quickly: provider
-adapters reach for gateway helpers, handlers import provider internals, and the
-dependency graph becomes a cycle-ridden mess that resists testing and change.
+Gateway, provider, storage, and protocol changes have different rates and
+failure modes. Direct cross-layer imports make provider quirks leak into public
+contracts and make testing require the entire runtime.
 
 ## Decision
 
-Dependencies flow one way:
+The canonical protocol imports no gateway, provider, or persistence package.
+Gateway and provider adapters translate at the boundary. Application services
+depend on narrow consumer-owned ports. Concrete stores and upstream transports
+implement those ports. Providers never import gateway packages, and store
+implementations never contain routing policy.
 
-```
-modality ← apierror / obs / transport ← provider/* ← reliability / routing /
-guardrails / semcache / mcp ← gateway ← cmd
-```
-
-Provider adapters and tooling **never** import `internal/gateway`. Shared error
-types and observability live in neutral `internal/apierror` and `internal/obs`
-packages; all outbound HTTP goes through one `internal/transport` core. The rule
-is enforced in CI by `make check-layering` (a hard grep gate) plus golangci-lint
-`depguard`, not left to convention.
+CI checks forbidden imports and package cycles. Exceptions require an ADR.
 
 ## Consequences
 
-- Providers are testable in isolation with `httptest`; they cannot smuggle in
-  gateway concerns.
-- One transport core means retries, jitter, `Retry-After`, and SSE decoding are
-  implemented and fixed once, not per provider.
-- Adding a provider is mechanical and confined to `internal/provider/<name>/`.
-- The cost is up-front indirection (neutral packages, adapter kits), paid back
-  by a graph that stays acyclic as the surface grows.
+Translation is explicit and independently testable. Some small types are
+duplicated at true boundaries instead of sharing a broad infrastructure model.
+Composition occurs in `cmd/polaris`, so unit tests can replace each port.

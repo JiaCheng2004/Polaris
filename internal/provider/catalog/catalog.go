@@ -1,8 +1,12 @@
+// Package catalog holds what Polaris knows about models: their names, families,
+// limits, and how well they have been verified.
 package catalog
 
 import (
+	"bytes"
 	_ "embed"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -65,13 +69,12 @@ type Family struct {
 	Modality    modality.Modality
 }
 
+// Catalog describes the models that Polaris knows. It is embedded in the binary
+// and does not change.
 type Catalog struct {
-	entriesByID       map[string]Entry
-	aliasToID         map[string]string
-	familyAliasToID   map[string]string
-	familiesByID      map[string]Family
-	entriesByFamilyID map[string][]Entry
-	providers         map[string]struct{}
+	entriesByID  map[string]Entry
+	familiesByID map[string]Family
+	providers    map[string]struct{}
 }
 
 func (c *Catalog) Lookup(id string) (Entry, bool) {
@@ -79,37 +82,9 @@ func (c *Catalog) Lookup(id string) (Entry, bool) {
 	return entry, ok
 }
 
-func (c *Catalog) AliasTarget(alias string) (string, bool) {
-	target, ok := c.aliasToID[alias]
-	return target, ok
-}
-
 func (c *Catalog) Family(id string) (Family, bool) {
 	family, ok := c.familiesByID[id]
 	return family, ok
-}
-
-func (c *Catalog) FamilyAliasTarget(alias string) (string, bool) {
-	target, ok := c.familyAliasToID[alias]
-	return target, ok
-}
-
-func (c *Catalog) FamilyEntries(id string) []Entry {
-	entries := c.entriesByFamilyID[id]
-	out := make([]Entry, len(entries))
-	copy(out, entries)
-	return out
-}
-
-func (c *Catalog) Families() []Family {
-	items := make([]Family, 0, len(c.familiesByID))
-	for _, family := range c.familiesByID {
-		items = append(items, family)
-	}
-	sort.Slice(items, func(i, j int) bool {
-		return items[i].ID < items[j].ID
-	})
-	return items
 }
 
 func (c *Catalog) Entries() []Entry {
@@ -147,7 +122,9 @@ func Default() (*Catalog, error) {
 
 func parseCatalog(data []byte) (*Catalog, error) {
 	var parsed fileFormat
-	if err := yaml.Unmarshal(data, &parsed); err != nil {
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	decoder.KnownFields(true) // a misspelled limit would otherwise be missing without notice
+	if err := decoder.Decode(&parsed); err != nil {
 		return nil, fmt.Errorf("decode provider model catalog: %w", err)
 	}
 	if len(parsed.Models) == 0 {
@@ -158,7 +135,6 @@ func parseCatalog(data []byte) (*Catalog, error) {
 	aliasToID := make(map[string]string)
 	familyAliasToID := make(map[string]string)
 	familiesByID := make(map[string]Family)
-	entriesByFamilyID := make(map[string][]Entry)
 	providers := make(map[string]struct{})
 
 	for index, entry := range parsed.Models {
@@ -172,7 +148,6 @@ func parseCatalog(data []byte) (*Catalog, error) {
 		}
 		entriesByID[id] = entry
 		providers[entry.Provider] = struct{}{}
-		entriesByFamilyID[entry.FamilyID] = append(entriesByFamilyID[entry.FamilyID], entry)
 
 		family, exists := familiesByID[entry.FamilyID]
 		if !exists {
@@ -214,7 +189,7 @@ func parseCatalog(data []byte) (*Catalog, error) {
 				return nil, fmt.Errorf("family alias %q collides between %q and %q", trimmed, existing, entry.FamilyID)
 			}
 			familyAliasToID[trimmed] = entry.FamilyID
-			if !slicesContainsString(family.Aliases, trimmed) {
+			if !slices.Contains(family.Aliases, trimmed) {
 				family.Aliases = append(family.Aliases, trimmed)
 			}
 		}
@@ -222,24 +197,7 @@ func parseCatalog(data []byte) (*Catalog, error) {
 		familiesByID[entry.FamilyID] = family
 	}
 
-	for familyID, entries := range entriesByFamilyID {
-		sort.Slice(entries, func(i, j int) bool {
-			if entries[i].FamilyPriority != entries[j].FamilyPriority {
-				return entries[i].FamilyPriority < entries[j].FamilyPriority
-			}
-			return entries[i].ID() < entries[j].ID()
-		})
-		entriesByFamilyID[familyID] = entries
-	}
-
-	return &Catalog{
-		entriesByID:       entriesByID,
-		aliasToID:         aliasToID,
-		familyAliasToID:   familyAliasToID,
-		familiesByID:      familiesByID,
-		entriesByFamilyID: entriesByFamilyID,
-		providers:         providers,
-	}, nil
+	return &Catalog{entriesByID: entriesByID, familiesByID: familiesByID, providers: providers}, nil
 }
 
 func validateEntry(entry Entry) error {
@@ -306,13 +264,4 @@ func validateEntry(entry Entry) error {
 		}
 	}
 	return nil
-}
-
-func slicesContainsString(items []string, target string) bool {
-	for _, item := range items {
-		if item == target {
-			return true
-		}
-	}
-	return false
 }

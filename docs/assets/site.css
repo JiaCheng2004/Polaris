@@ -1,0 +1,37 @@
+/* The colours of the banner and of the console. */
+:root > * {
+  --md-primary-fg-color: #0f1a30;
+  --md-primary-fg-color--light: #24406f;
+  --md-primary-fg-color--dark: #0a101c;
+  --md-typeset-a-color: #1f64ae;
+}
+
+[data-md-color-scheme="slate"] {
+  --md-hue: 218;
+  --md-typeset-a-color: #79b1f2;
+}
+
+/* GitHub knows these two kinds of callouts, the theme does not. */
+.md-typeset .admonition.important {
+  border-color: #7c5cff;
+}
+
+.md-typeset .important > .admonition-title {
+  background-color: #7c5cff1a;
+}
+
+.md-typeset .important > .admonition-title::before {
+  background-color: #7c5cff;
+}
+
+.md-typeset .admonition.caution {
+  border-color: #e5484d;
+}
+
+.md-typeset .caution > .admonition-title {
+  background-color: #e5484d1a;
+}
+
+.md-typeset .caution > .admonition-title::before {
+  background-color: #e5484d;
+}

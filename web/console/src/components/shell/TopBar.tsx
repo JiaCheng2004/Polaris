@@ -1,67 +1,52 @@
 import { List, Moon, Sun } from "@phosphor-icons/react";
-import { useConnection } from "../../state/connection";
+import type { RefObject } from "react";
+import { useConn, useConnection } from "../../state/connection";
 import { useTheme } from "../../state/theme";
 
-export function TopBar({ onMenu }: { onMenu: () => void }) {
-  const { theme, mode, toggleTheme, toggleMode } = useTheme();
-  const { conn, caps, disconnect } = useConnection();
-
-  const host = conn ? new URL(conn.baseURL).host : "";
+export function TopBar({
+  navOpen,
+  menuButton,
+  onMenu,
+}: {
+  navOpen: boolean;
+  menuButton: RefObject<HTMLButtonElement | null>;
+  onMenu: () => void;
+}) {
+  const { resolvedTheme, toggleTheme } = useTheme();
+  const { disconnect } = useConnection();
+  const { client, project, canAdministerProject } = useConn();
 
   return (
-    <header
-      style={{
-        height: "var(--topbar-h)",
-        display: "flex",
-        alignItems: "center",
-        gap: 12,
-        padding: "0 var(--pad-panel)",
-        borderBottom: "1px solid var(--border)",
-        background: "var(--surface-1)",
-        position: "sticky",
-        top: 0,
-        zIndex: 30,
-      }}
-    >
-      <button className="btn btn-ghost btn-sm menu-btn" onClick={onMenu} aria-label="Open menu">
-        <List size={18} />
+    <header className="topbar">
+      <button
+        ref={menuButton}
+        type="button"
+        className="btn btn-ghost btn-sm menu-btn"
+        onClick={onMenu}
+        aria-label={navOpen ? "Close menu" : "Open menu"}
+        aria-expanded={navOpen}
+        aria-controls="primary-navigation"
+      >
+        <List size={18} aria-hidden />
       </button>
 
-      <div className="meta" style={{ display: "flex", alignItems: "center", gap: 8 }}>
-        <span
-          aria-hidden
-          style={{
-            width: 7,
-            height: 7,
-            borderRadius: "50%",
-            background: "var(--status-good)",
-          }}
-        />
-        {host}
-        {!caps.controlPlaneEnabled && (
-          <span className="tag" style={{ marginLeft: 6 }}>
-            control plane off
-          </span>
-        )}
+      <div className="meta topbar-status">
+        <span className="status-indicator status-indicator-online" aria-hidden />
+        {new URL(client.baseURL).host}
+        {project && <span className="topbar-project">/ {project.slug}</span>}
+        {!canAdministerProject && <span className="tag read-only-tag">read only</span>}
       </div>
 
-      <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 8 }}>
+      <div className="topbar-actions">
         <button
-          className="btn btn-sm"
-          onClick={toggleMode}
-          aria-pressed={mode === "advanced"}
-          title="Toggle Advanced (tactical telemetry) mode"
-        >
-          {mode === "advanced" ? "Advanced" : "Standard"}
-        </button>
-        <button
+          type="button"
           className="btn btn-ghost btn-sm"
           onClick={toggleTheme}
-          aria-label={`Switch to ${theme === "light" ? "dark" : "light"} theme`}
+          aria-label={`Switch to ${resolvedTheme === "light" ? "dark" : "light"} theme`}
         >
-          {theme === "light" ? <Moon size={17} /> : <Sun size={17} />}
+          {resolvedTheme === "light" ? <Moon size={17} aria-hidden /> : <Sun size={17} aria-hidden />}
         </button>
-        <button className="btn btn-sm" onClick={disconnect}>
+        <button type="button" className="btn btn-sm" onClick={disconnect}>
           Disconnect
         </button>
       </div>

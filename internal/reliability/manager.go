@@ -1,309 +1,240 @@
-// Package reliability provides Polaris's process-lifetime resilience state:
-// per-provider health scoring (EWMA latency + sliding error-rate window),
-// circuit breaking, load shedding (concurrency caps), and retry budgets. A
-// single Manager is constructed in main.go, registered as a transport observer
-// so it sees every upstream attempt, and consulted by the failover path for
-// admission. State lives here (not in the reloadable config Snapshot) so it
-// survives hot-reload swaps; Reconfigure applies new thresholds in place.
+// Package reliability keeps requests away from providers and models that fail.
+// It learns from how requests end, limits how many run at once, and bounds the
+// load that retries add.
+//
+// A Manager lives as long as the process, so a configuration reload does not
+// forget what it has learned.
 package reliability
 
 import (
+	"cmp"
+	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/JiaCheng2004/Polaris/internal/transport"
+	"github.com/JiaCheng2004/Polaris/internal/execution"
 )
 
-// MetricsSink receives reliability metric updates. The gateway metrics.Recorder
-// satisfies it structurally, keeping this package below the gateway layer.
+// MetricsSink counts what a Manager does. An empty model stands for the
+// connection to the provider.
 type MetricsSink interface {
-	SetProviderHealth(slug string, score float64)
-	SetBreakerState(slug string, state int)
-	IncBreakerTransition(slug, from, to string)
-	IncShed(slug, reason string)
-	IncRetryBudgetExhausted(slug string)
+	IncBreakerTransition(provider, model, from, to string)
+	IncShed(provider, reason string)
+	IncRetryBudgetExhausted(provider string)
 }
 
-type noopMetrics struct{}
+type noMetrics struct{}
 
-func (noopMetrics) SetProviderHealth(string, float64)           {}
-func (noopMetrics) SetBreakerState(string, int)                 {}
-func (noopMetrics) IncBreakerTransition(string, string, string) {}
-func (noopMetrics) IncShed(string, string)                      {}
-func (noopMetrics) IncRetryBudgetExhausted(string)              {}
+func (noMetrics) IncBreakerTransition(string, string, string, string) {}
+func (noMetrics) IncShed(string, string)                              {}
+func (noMetrics) IncRetryBudgetExhausted(string)                      {}
 
-// Config holds reliability tunables, sourced from runtime.reliability config.
+// Config holds the settings that a reload can change.
 type Config struct {
 	Shed             ShedConfig
 	Breaker          BreakerConfig
-	RetryBudgetRatio float64
+	RetryBudgetRatio float64 // retries per recent success, or 0 for the default
 }
 
-// ShedConfig configures load shedding. All zero = disabled (unlimited).
+// ShedConfig limits how many requests run at once. A limit of 0 is none.
 type ShedConfig struct {
 	Enabled                bool
 	GlobalMaxInflight      int
 	PerProviderMaxInflight int
 }
 
-// AdmitReason explains an Admit decision.
-type AdmitReason int
+func (c Config) normalized() *Config {
+	c.Breaker = c.Breaker.withDefaults()
+	if c.RetryBudgetRatio <= 0 {
+		c.RetryBudgetRatio = 0.2
+	}
+	if !c.Shed.Enabled {
+		c.Shed = ShedConfig{}
+	}
+	return &c
+}
+
+// refusal is the reason for not admitting a request, as metrics name it.
+type refusal string
 
 const (
-	// AdmitOK means the attempt may proceed.
-	AdmitOK AdmitReason = iota
-	// AdmitBreakerOpen means the provider's breaker is open (demote/skip).
-	AdmitBreakerOpen
-	// AdmitGlobalFull means the global in-flight cap is reached (shed).
-	AdmitGlobalFull
-	// AdmitProviderFull means the per-provider cap is reached (shed).
-	AdmitProviderFull
+	circuitOpen  refusal = "breaker_open"
+	providerFull refusal = "provider_full"
+	gatewayFull  refusal = "global_full"
 )
 
-func (r AdmitReason) String() string {
-	switch r {
-	case AdmitBreakerOpen:
-		return "breaker_open"
-	case AdmitGlobalFull:
-		return "global_full"
-	case AdmitProviderFull:
-		return "provider_full"
-	default:
-		return "ok"
-	}
-}
+// target is a model of a provider, or with an empty model the connection to it.
+type target struct{ provider, model string }
 
-// HealthView is a read-only snapshot of one provider's reliability state.
-type HealthView struct {
-	Slug          string       `json:"provider"`
-	Samples       int          `json:"samples"`
-	ErrorRate     float64      `json:"error_rate"`
-	EWMALatencyMs float64      `json:"ewma_latency_ms"`
-	Score         float64      `json:"health_score"`
-	Breaker       BreakerState `json:"-"`
-	BreakerState  string       `json:"breaker"`
-	Inflight      int64        `json:"inflight"`
-}
-
-type entry struct {
-	slug     string
-	health   *healthWindow
-	breaker  *breaker
-	inflight atomic.Int64
-	lastSeen atomic.Int64 // unix nanos
-}
-
-// Manager is the process-lifetime reliability state for all providers.
+// Manager implements execution.Gate for all providers.
 type Manager struct {
-	entries        sync.Map // slug -> *entry
-	cfg            atomic.Pointer[Config]
-	metrics        MetricsSink
-	budget         *retryBudget
-	globalInflight atomic.Int64
-	now            func() time.Time
-	closed         atomic.Bool
+	circuits sync.Map // target -> *circuit
+	config   atomic.Pointer[Config]
+	metrics  MetricsSink
+	retries  retryBudget
+	requests atomic.Int64 // that the gateway is serving
+	now      func() time.Time
 }
 
-// NewManager builds a Manager. A nil sink is replaced with a no-op.
-func NewManager(cfg Config, sink MetricsSink) *Manager {
-	return newManagerWithClock(cfg, sink, time.Now)
-}
-
-func newManagerWithClock(cfg Config, sink MetricsSink, now func() time.Time) *Manager {
-	if sink == nil {
-		sink = noopMetrics{}
+// NewManager returns a manager. Metrics may be nil.
+func NewManager(cfg Config, metrics MetricsSink) *Manager {
+	if metrics == nil {
+		metrics = noMetrics{}
 	}
-	m := &Manager{metrics: sink, now: now, budget: newRetryBudget(cfg.RetryBudgetRatio)}
-	m.cfg.Store(&cfg)
+	m := &Manager{metrics: metrics, now: time.Now}
+	m.Reconfigure(cfg)
 	return m
 }
 
-func (m *Manager) config() Config {
-	if c := m.cfg.Load(); c != nil {
-		return *c
-	}
-	return Config{}
-}
+// Reconfigure applies new settings to everything that happens from now on.
+func (m *Manager) Reconfigure(cfg Config) { m.config.Store(cfg.normalized()) }
 
-func (m *Manager) entryFor(slug string) *entry {
-	if existing, ok := m.entries.Load(slug); ok {
-		return existing.(*entry)
+// Admit implements execution.Gate. A request has to pass the circuit of the
+// provider's connection, which also limits how many run at once, and then the
+// one of its model.
+func (m *Manager) Admit(provider, model string) (execution.Admission, error) {
+	now, cfg := m.now(), m.config.Load()
+	admitted := &admission{manager: m}
+	var reason refusal
+	if admitted.connection, reason = m.circuit(provider, "").admit(now, cfg.Breaker, cfg.Shed.PerProviderMaxInflight); reason != "" {
+		return nil, m.refuse(provider, provider, reason)
 	}
-	cfg := m.config()
-	e := &entry{slug: slug, health: newHealthWindow(), breaker: newBreaker(cfg.Breaker)}
-	actual, _ := m.entries.LoadOrStore(slug, e)
-	return actual.(*entry)
-}
-
-// isProviderFailure reports whether an attempt outcome is provider-attributable
-// and should poison health: transport errors, 429, and 5xx. Client 4xx never do.
-func isProviderFailure(info transport.AttemptInfo) bool {
-	if info.Err != nil {
-		return true
-	}
-	if info.Status == 429 || info.Status >= 500 {
-		return true
-	}
-	return false
-}
-
-// Observe is the transport.AttemptHook. It records every upstream attempt.
-func (m *Manager) Observe(info transport.AttemptInfo) {
-	if info.Slug == "" {
-		return
-	}
-	m.report(info.Slug, !isProviderFailure(info), info.Latency)
-}
-
-// Report records an outcome for a provider key (exposed for the routing Executor
-// and tests).
-func (m *Manager) Report(slug string, success bool, latency time.Duration) {
-	if slug == "" {
-		return
-	}
-	m.report(slug, success, latency)
-}
-
-func (m *Manager) report(slug string, success bool, latency time.Duration) {
-	now := m.now()
-	e := m.entryFor(slug)
-	e.lastSeen.Store(now.UnixNano())
-	samples, errRate, ewma := e.health.record(success, latency, now)
-	transitioned, from, to := e.breaker.record(success, errRate, samples, now)
-	if success {
-		m.budget.recordSuccess(now)
-	}
-	m.metrics.SetProviderHealth(slug, healthScore(errRate, ewma))
-	m.metrics.SetBreakerState(slug, int(to))
-	if transitioned {
-		m.metrics.IncBreakerTransition(slug, from.String(), to.String())
-	}
-}
-
-// Admit decides whether an attempt against slug may proceed. On AdmitOK it
-// returns a release func that MUST be called exactly once when the attempt
-// finishes. On any other reason the release is a no-op and the caller should
-// demote/skip this target.
-func (m *Manager) Admit(slug string) (release func(), reason AdmitReason) {
-	e := m.entryFor(slug)
-	now := m.now()
-
-	allowed, transitioned, from, to := e.breaker.allow(now)
-	if transitioned {
-		m.metrics.IncBreakerTransition(slug, from.String(), to.String())
-		m.metrics.SetBreakerState(slug, int(to))
-	}
-	if !allowed {
-		m.metrics.IncShed(slug, AdmitBreakerOpen.String())
-		return noopRelease, AdmitBreakerOpen
-	}
-
-	cfg := m.config()
-	if cfg.Shed.Enabled && cfg.Shed.PerProviderMaxInflight > 0 {
-		if e.inflight.Add(1) > int64(cfg.Shed.PerProviderMaxInflight) {
-			e.inflight.Add(-1)
-			m.metrics.IncShed(slug, AdmitProviderFull.String())
-			return noopRelease, AdmitProviderFull
+	if model != "" {
+		if admitted.model, reason = m.circuit(provider, model).admit(now, cfg.Breaker, 0); reason != "" {
+			admitted.connection.settle(unknown, 0, now, cfg.Breaker)
+			return nil, m.refuse(provider, model, reason)
 		}
+	}
+	return admitted, nil
+}
+
+func (m *Manager) refuse(provider, name string, reason refusal) error {
+	m.metrics.IncShed(provider, string(reason))
+	return fmt.Errorf("%s: %s", name, reason)
+}
+
+// admission carries the outcome of one request back to its circuits.
+type admission struct {
+	manager    *Manager
+	connection ticket
+	model      ticket
+}
+
+func (a *admission) Streaming() {
+	now, cfg := a.manager.now(), a.manager.config.Load()
+	a.connection.began(now, cfg.Breaker)
+	a.model.began(now, cfg.Breaker)
+}
+
+func (a *admission) Finish(outcome execution.Outcome) {
+	now, cfg := a.manager.now(), a.manager.config.Load()
+	result, latency := judgeModel(outcome), outcome.Latency
+	if result == succeeded {
+		a.manager.retries.succeeded(now)
 	} else {
-		e.inflight.Add(1)
+		latency = 0
 	}
-
-	var once sync.Once
-	return func() {
-		once.Do(func() { e.inflight.Add(-1) })
-	}, AdmitOK
+	a.connection.settle(judgeConnection(outcome), latency, now, cfg.Breaker)
+	a.model.settle(result, latency, now, cfg.Breaker)
 }
 
-// AdmitGlobal enforces the front-door global in-flight cap (all requests, every
-// modality). The shed middleware calls it once per request. It returns a release
-// that MUST be called when the request finishes, and whether the request was
-// admitted (false = over the global cap → the caller should return 503).
-func (m *Manager) AdmitGlobal() (release func(), admitted bool) {
-	cfg := m.config()
-	if !cfg.Shed.Enabled || cfg.Shed.GlobalMaxInflight <= 0 {
-		m.globalInflight.Add(1)
-		var once sync.Once
-		return func() { once.Do(func() { m.globalInflight.Add(-1) }) }, true
-	}
-	if m.globalInflight.Add(1) > int64(cfg.Shed.GlobalMaxInflight) {
-		m.globalInflight.Add(-1)
-		m.metrics.IncShed("global", AdmitGlobalFull.String())
-		return noopRelease, false
-	}
-	var once sync.Once
-	return func() { once.Do(func() { m.globalInflight.Add(-1) }) }, true
-}
-
-// GlobalInflight reports the current global in-flight request count (for /ready).
-func (m *Manager) GlobalInflight() int64 { return m.globalInflight.Load() }
-
-func noopRelease() {}
-
-// AllowRetry reports whether one more failover/retry attempt is within the
-// global retry budget, consuming a token if so. slug is used only for metric
-// attribution.
-func (m *Manager) AllowRetry(slug string) bool {
-	if m.budget.allowRetry(m.now()) {
+// AllowRetry implements execution.Gate. All providers share one budget.
+func (m *Manager) AllowRetry(provider string) bool {
+	if m.retries.take(m.now(), m.config.Load().RetryBudgetRatio) {
 		return true
 	}
-	m.metrics.IncRetryBudgetExhausted(slug)
+	m.metrics.IncRetryBudgetExhausted(provider)
 	return false
 }
 
-// Health returns a read-only snapshot for one provider.
-func (m *Manager) Health(slug string) HealthView {
-	e := m.entryFor(slug)
-	samples, errRate, ewma := e.health.stats(m.now())
-	state := e.breaker.currentState()
-	return HealthView{
-		Slug:          slug,
-		Samples:       samples,
-		ErrorRate:     errRate,
-		EWMALatencyMs: ewma,
-		Score:         healthScore(errRate, ewma),
-		Breaker:       state,
-		BreakerState:  state.String(),
-		Inflight:      e.inflight.Load(),
+// AdmitGlobal counts a request to the gateway, and refuses it if too many are
+// running. The caller must call release once, unless the request was refused.
+func (m *Manager) AdmitGlobal() (release func(), admitted bool) {
+	running := m.requests.Add(1)
+	if limit := m.config.Load().Shed.GlobalMaxInflight; limit > 0 && running > int64(limit) {
+		m.requests.Add(-1)
+		m.metrics.IncShed("global", string(gatewayFull))
+		return nil, false
+	}
+	return func() { m.requests.Add(-1) }, true
+}
+
+// Health is how requests to a model have fared lately. The zero value means that
+// nothing is known.
+type Health struct {
+	Refused   bool          // a request sent now would not be admitted
+	ErrorRate float64       // of the model and of the connection to its provider
+	Latency   time.Duration // until a response begins, or 0 if unknown
+	Inflight  int           // requests to the model that are running
+}
+
+// Health describes a model to a router.
+func (m *Manager) Health(provider, model string) Health {
+	now, cfg := m.now(), m.config.Load()
+	connection := m.known(provider, "").read(now, cfg.Breaker, cfg.Shed.PerProviderMaxInflight)
+	own := m.known(provider, model).read(now, cfg.Breaker, 0)
+	return Health{
+		Refused:   connection.refusal != "" || own.refusal != "",
+		ErrorRate: 1 - (1-connection.errorRate)*(1-own.errorRate),
+		Latency:   own.latency,
+		Inflight:  own.inflight,
 	}
 }
 
-// Snapshot returns health views for every tracked provider (for /ready).
-func (m *Manager) Snapshot() []HealthView {
-	now := m.now()
-	var views []HealthView
-	m.entries.Range(func(_, v any) bool {
-		e := v.(*entry)
-		samples, errRate, ewma := e.health.stats(now)
-		state := e.breaker.currentState()
-		views = append(views, HealthView{
-			Slug:          e.slug,
-			Samples:       samples,
-			ErrorRate:     errRate,
-			EWMALatencyMs: ewma,
-			Score:         healthScore(errRate, ewma),
-			Breaker:       state,
-			BreakerState:  state.String(),
-			Inflight:      e.inflight.Load(),
-		})
+// View describes a circuit to operators. An empty model stands for the
+// connection to the provider, which counts the requests to all its models.
+type View struct {
+	Provider  string  `json:"provider"`
+	Model     string  `json:"model,omitempty"`
+	Samples   int     `json:"samples"`
+	ErrorRate float64 `json:"error_rate"`
+	LatencyMs float64 `json:"ewma_latency_ms"`
+	Score     float64 `json:"health_score"` // share of successful requests, or 0 unless closed
+	Breaker   State   `json:"breaker"`
+	Inflight  int     `json:"inflight"`
+}
+
+// Snapshot returns the circuits that have seen requests lately or are not
+// closed, sorted by name.
+func (m *Manager) Snapshot() []View {
+	now, cfg := m.now(), m.config.Load()
+	var views []View
+	m.circuits.Range(func(key, value any) bool {
+		r := value.(*circuit).read(now, cfg.Breaker, 0)
+		if r.state == Closed && r.samples == 0 && r.inflight == 0 {
+			return true
+		}
+		view := View{
+			Provider: key.(target).provider, Model: key.(target).model,
+			Samples: r.samples, ErrorRate: r.errorRate, LatencyMs: float64(r.latency) / float64(time.Millisecond),
+			Breaker: r.state, Inflight: r.inflight,
+		}
+		if r.state == Closed {
+			view.Score = 1 - r.errorRate
+		}
+		views = append(views, view)
 		return true
+	})
+	slices.SortFunc(views, func(a, b View) int {
+		return cmp.Or(cmp.Compare(a.Provider, b.Provider), cmp.Compare(a.Model, b.Model))
 	})
 	return views
 }
 
-// Reconfigure applies new thresholds in place (hot-reload). Entry state (health
-// windows, in-flight, breaker phase) is preserved; only tunables change.
-func (m *Manager) Reconfigure(cfg Config) {
-	m.cfg.Store(&cfg)
-	m.budget.reconfigure(cfg.RetryBudgetRatio)
-	m.entries.Range(func(_, v any) bool {
-		v.(*entry).breaker.reconfigure(cfg.Breaker)
-		return true
-	})
+func (m *Manager) circuit(provider, model string) *circuit {
+	if existing := m.known(provider, model); existing != nil {
+		return existing
+	}
+	created := &circuit{provider: provider, model: model, metrics: m.metrics, created: m.now()}
+	kept, _ := m.circuits.LoadOrStore(target{provider, model}, created)
+	return kept.(*circuit)
 }
 
-// Close marks the manager closed. It currently holds no background goroutines
-// (the entry map is bounded by provider count), but the hook exists for the
-// shutdown sequence and future probe/hedge loops.
-func (m *Manager) Close() { m.closed.Store(true) }
+// known returns nil for a target that no request was sent to.
+func (m *Manager) known(provider, model string) *circuit {
+	existing, _ := m.circuits.Load(target{provider, model})
+	c, _ := existing.(*circuit)
+	return c
+}

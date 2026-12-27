@@ -1,18 +1,24 @@
-version: 2
+version: 3
 
 providers:
   qwen:
+    deployment_id: qwen-default
     credentials:
       api_key: ${DASHSCOPE_API_KEY}
     transport:
       base_url: https://dashscope.aliyuncs.com/compatible-mode/v1
+      # Deliberately independent: workspace/region chat and Files authorities
+      # must be selected together. Omit this field to disable materialization.
+      files_base_url: https://dashscope.aliyuncs.com/compatible-mode/v1
       timeout: 60s
     models:
       use: [qwen-max, qwen3.5-flash, qwen-image-2.0]
       overrides:
         qwen-max:
           context_window: 131072
+          max_output_tokens: 8192
         qwen3.5-flash:
           context_window: 1000000
+          max_output_tokens: 65536
         qwen-image-2.0:
           output_formats: [png]

@@ -1,32 +1,17 @@
 # Support
 
-Thanks for using Polaris. Here is where to get help.
+| You want to | Go to |
+| --- | --- |
+| look something up | the [documentation](https://jiacheng2004.github.io/Polaris/) |
+| ask a question, or share an idea | [GitHub Discussions](https://github.com/JiaCheng2004/Polaris/discussions) |
+| report an error, or ask for a function or a provider | a [GitHub issue](https://github.com/JiaCheng2004/Polaris/issues/new/choose) |
+| report a vulnerability | only [privately](./SECURITY.md), never an issue |
 
-## Documentation
+For an error, add the version, the configuration without secrets, the `X-Request-ID` of the answer,
+and the steps that lead to it.
 
-- **Quickstart & guides:** `docs/` (start with `README.md`, then
-  `docs/CONFIGURATION.md`, `docs/API_REFERENCE.md`).
-- **Feature guides:** routing/failover, `docs/GUARDRAILS.md`,
-  `docs/SEMANTIC_CACHE.md`, `docs/MCP.md`, `docs/PROVIDERS.md`.
-- **SDK:** `pkg/client` (Go) — see the package docs on pkg.go.dev.
-
-## Questions and discussion
-
-- Open a **GitHub Discussion** for how-to questions, ideas, and design feedback.
-
-## Bugs and feature requests
-
-- Open a **GitHub Issue** using the appropriate template (bug report, feature
-  request, or provider request).
-- For a bug, include your Polaris version, config (with secrets redacted), and
-  reproduction steps.
-
-## Security
-
-- Do **not** file public issues for security problems. See `SECURITY.md`.
-
-## Commercial / production help
-
-Polaris is community-maintained open source under Apache-2.0. There is no
-commercial SLA; production adopters should pin a release, run the documented
-reliability configuration, and monitor the shipped Prometheus metrics.
+> [!NOTE]
+> Volunteers maintain Polaris. There is no paid support and no promise when somebody answers. If
+> you use it in production, pin a
+> [verified release](./docs/RELEASE_RUNBOOK.md#verify-a-release), and watch its readiness and
+> metrics.
